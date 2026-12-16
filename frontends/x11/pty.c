@@ -122,3 +122,18 @@ pty_speed(int master, int in, int out)
 	}
 	(void)tcsetattr(master, TCSANOW, &t);
 }
+
+/*
+ * Tell a pseudo-terminal the size of the terminal's page.  The program
+ * on it is sent SIGWINCH if that is not the size it had.
+ */
+void
+pty_size(int master, int rows, int columns)
+{
+	struct winsize ws;
+
+	memset(&ws, 0, sizeof(ws));
+	ws.ws_row = rows;
+	ws.ws_col = columns;
+	(void)ioctl(master, TIOCSWINSZ, &ws);
+}

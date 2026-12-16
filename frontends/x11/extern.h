@@ -49,6 +49,7 @@ void	 mux_closed(int);
 /* pty.c */
 pid_t	 pty_spawn(int *, char **, const char *, int, int, int);
 void	 pty_speed(int, int, int);
+void	 pty_size(int, int, int);
 
 /* utf8.c */
 #define UTF8_CHUNK	32	/* bytes translated at a time */

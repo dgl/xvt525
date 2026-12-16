@@ -66,6 +66,8 @@
 #define FW_SESSION(n)	(LOW_RAM + (n) * 0x1800)
 #define FW_ICON		0x85c		/* in a session: length, text */
 #define FW_TITLE	0xd58
+#define FW_PAGE		0x02		/* bits 3-5: lines to a page */
+#define FW_COLUMNS	0x8d9		/* 80 or 132 */
 #define FW_PORT		0x0b		/* low 4 bits: 1 comm1, 2 comm2, 0 none */
 #define FW_LIMITS	0x1502		/* bits 7-6 Fkey limit, 3 transmit */
 #define FW_MAXTITLE	64
@@ -555,6 +557,29 @@ vt525_session(const struct vt525 *vt)
 		return 0;
 	n = vt->ram[FW_ACTIVE];
 	return n >= 1 && n <= 4 ? n : 0;
+}
+
+/*
+ * The size of a session's page, which is what a program on it has to
+ * write on: -1 if it is not known.
+ */
+int
+vt525_size(const struct vt525 *vt, int n, int *rows, int *columns)
+{
+	/* by bits 4-5, and with bit 3 as well */
+	static const int lines[2][4] = {
+		{ 24, 36, 48, 72 }, { 25, 42, 48, 72 }
+	};
+	const uint8_t *s;
+
+	if (!vt->known || n < 1 || n > 4)
+		return -1;
+	s = &vt->ram[FW_SESSION(n)];
+	if (s[FW_COLUMNS] != 80 && s[FW_COLUMNS] != 132)
+		return -1;
+	*rows = lines[(s[FW_PAGE] >> 3) & 1][(s[FW_PAGE] >> 4) & 3];
+	*columns = s[FW_COLUMNS];
+	return 0;
 }
 
 /*

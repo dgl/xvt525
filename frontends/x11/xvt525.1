@@ -141,6 +141,14 @@ repeats keys by its own clock.
 Characters are held back while the terminal is busy, so it never has to
 ask for a pause with XOFF.
 .Pp
+The pseudo-terminal is given the size of the session's page, 24 lines of
+80 columns to begin with, and the command is sent
+.Dv SIGWINCH
+when a program or Set-Up changes it: to 132 columns, or to a page of 25,
+36, 42, 48 or 72 lines.
+It is the page that counts, the lines a program can write on, and not the
+number of them the screen shows, which is set apart from it.
+.Pp
 Before the command starts the terminal is sent the sequence that turns on
 wrapping at the right margin, which the terminal has off by default and
 programs expect to be on.

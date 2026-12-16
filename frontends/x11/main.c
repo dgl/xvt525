@@ -67,6 +67,7 @@ struct session {
 	/* from the terminal, and what is pasted, to the program */
 	uint8_t		out[8192 + 65536];
 	size_t		outlen;
+	int		rows, columns;	/* as its pseudo-terminal has them */
 };
 
 static uint8_t	rom[VT525_ROM_SIZE];
@@ -559,7 +560,7 @@ main(int argc, char *argv[])
 	size_t before;
 	pid_t pid;
 	int ch, i, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
-	int timeout, pending, stuck = 0, held, outs, status;
+	int timeout, pending, stuck = 0, held, outs, status, rows, columns;
 	int txspeed = 0, rxspeed = 0, newtx, newrx;
 
 	while ((ch = getopt(argc, argv, "AFkm:n:r:s:t:Uu")) != -1) {
@@ -654,6 +655,10 @@ main(int argc, char *argv[])
 	for (i = 0; i < nsessions; i++)
 		sessions[i].pid = pty_spawn(&sessions[i].master,
 		    argc > 0 ? argv : NULL, term, i + 1, txspeed, rxspeed);
+	for (i = 0; i < nsessions; i++) {
+		sessions[i].rows = 24;		/* as pty_spawn() has it */
+		sessions[i].columns = 80;
+	}
 	for (; i < MUX_MAX; i++)
 		sessions[i].master = -1;
 	if (nsessions > 1)
@@ -757,6 +762,21 @@ main(int argc, char *argv[])
 			x_title(*title != '\0' ? title : "VT525",
 			    *icon != '\0' ? icon : *title != '\0' ? title :
 			    "VT525");
+		}
+
+		/*
+		 * And what size its page is, which programs and Set-Up
+		 * may change.
+		 */
+		for (i = 0; i < nsessions; i++) {
+			s = &sessions[i];
+			if (s->master == -1 ||
+			    vt525_size(vt, i + 1, &rows, &columns) == -1 ||
+			    (rows == s->rows && columns == s->columns))
+				continue;
+			s->rows = rows;
+			s->columns = columns;
+			pty_size(s->master, rows, columns);
 		}
 
 		/* Programs may ask their terminal what speed the line is. */
