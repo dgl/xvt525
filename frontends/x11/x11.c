@@ -219,6 +219,13 @@ x_fd(void)
 	return ConnectionNumber(dpy);
 }
 
+/* Whether there are events that reading the connection would not show. */
+int
+x_pending(void)
+{
+	return XEventsQueued(dpy, QueuedAfterFlush) > 0;
+}
+
 /* Set or clear the hint that the window wants attention. */
 static void
 urgent(int on)

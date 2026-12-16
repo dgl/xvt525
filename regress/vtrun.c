@@ -18,7 +18,7 @@
  * Run the terminal without a display, for tests.
  *
  * usage: vtrun [-a] [-c cells] [-e nvram] [-i time:text] [-k time:code[:hold]]
- *	    [-m memory] [-p ppm] [-s start] [-T count] [-t trace] rom seconds
+ *	    [-m memory] [-p ppm] [-S] [-s start] [-T count] [-t trace] rom seconds
  *
  * -i sends text to Comm1 at a time in seconds; -k presses a key (hex scan
  * code) for a tenth of a second, or for hold seconds.  Text may use \e, \r, \n and \xNN.  What
@@ -55,6 +55,7 @@ static size_t		 inhead, intail;
 static FILE		*tracefile;
 static long long	 tracecount = -1;
 static double		 tracestart;
+static int		 noskip;
 static int		 attrs;
 
 static void	usage(void);
@@ -72,7 +73,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: vtrun [-a] [-c cells] [-e nvram] [-i time:text] "
-	    "[-k time:code[:hold]] [-m memory]\n\t[-p ppm] [-s start] [-T count] [-t trace] rom seconds\n");
+	    "[-k time:code[:hold]] [-m memory]\n\t[-p ppm] [-S] [-s start] [-T count] [-t trace] rom seconds\n");
 	exit(1);
 }
 
@@ -260,7 +261,7 @@ main(int argc, char *argv[])
 	uint64_t end;
 	int ch, i, tracing = 0;
 
-	while ((ch = getopt(argc, argv, "ac:e:i:k:m:p:s:T:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "ac:e:i:k:m:p:s:T:t:S")) != -1) {
 		switch (ch) {
 		case 'a':
 			attrs = 1;
@@ -295,6 +296,9 @@ main(int argc, char *argv[])
 		case 's':
 			tracestart = strtod(optarg, NULL);
 			break;
+		case 'S':
+			noskip = 1;
+			break;
 		case 'T':
 			tracecount = strtoll(optarg, NULL, 10);
 			break;
@@ -318,6 +322,7 @@ main(int argc, char *argv[])
 	if (nvram != NULL && access(nvram, R_OK) == 0)
 		load(nvram, vt525_nvram(vt), VT525_NVRAM_SIZE, 0);
 	vt525_serial(vt, 0, &host);
+	vt525_noskip(vt, noskip || tracefile != NULL);
 
 	qsort(script, nscript, sizeof(script[0]), compare);
 	end = seconds * 1000000;

@@ -171,25 +171,27 @@ lk411_command(struct lk411 *k, uint8_t b)
 	return 0;
 }
 
-void
+/* Returns whether the key was not already as it is now said to be. */
+int
 lk411_key(struct lk411 *k, uint8_t code, int down)
 {
 	uint8_t mask = 1 << (code & 7);
 
 	if (!k->scanning || code == 0 || code > 0x84)
-		return;
+		return 0;
 	if (down) {
 		if (k->down[code >> 3] & mask)
-			return;
+			return 0;
 		k->down[code >> 3] |= mask;
 		put(k, code);
 	} else {
 		if (!(k->down[code >> 3] & mask))
-			return;
+			return 0;
 		k->down[code >> 3] &= ~mask;
 		if (k->make_break) {
 			put(k, 0xf0);
 			put(k, code);
 		}
 	}
+	return 1;
 }

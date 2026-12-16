@@ -74,6 +74,7 @@ struct mcs51 {
 	int8_t			 irq_prio;
 	uint8_t			 t0_pulses;
 	uint8_t			 t1_pulses;
+	uint8_t			 noticed;	/* see mcs51_steady() */
 };
 
 void	 mcs51_reset(struct mcs51 *);
@@ -81,5 +82,7 @@ int	 mcs51_step(struct mcs51 *);
 void	 mcs51_set_line(struct mcs51 *, int, int);
 void	 mcs51_t0_pulse(struct mcs51 *);
 uint8_t	 mcs51_psw(const struct mcs51 *);
+int	 mcs51_steady(const struct mcs51 *, unsigned long *);
+void	 mcs51_t0_add(struct mcs51 *, unsigned long);
 
 #endif /* MCS51_H */

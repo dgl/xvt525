@@ -152,12 +152,95 @@ mcs51_t0_pulse(struct mcs51 *c)
 		c->t0_pulses++;
 }
 
+/*
+ * For passing over a loop that waits for an interrupt.  The caller sets
+ * noticed to 0 and looks at it later: it is set when the program was
+ * interrupted, read a timer, or had a timer overflow, all of which make
+ * time matter to what it does.
+ *
+ * mcs51_steady() says whether, with no instructions run, nothing would
+ * change but the count of pulses on T0, and how many of those there may be
+ * before that timer overflows.  mcs51_t0_add() then counts that many or
+ * fewer at once.
+ */
+int
+mcs51_steady(const struct mcs51 *c, unsigned long *room)
+{
+	uint8_t tmod = c->sfr[SFR_TMOD & 0x7f], tcon = c->sfr[SFR_TCON & 0x7f];
+	uint8_t t2con = c->sfr[SFR_T2CON & 0x7f];
+	unsigned long left;
+
+	if (c->sfr[SFR_PCON & 0x7f] & (PCON_IDL | PCON_PD))
+		return 0;
+	/* timers that count machine cycles */
+	if ((t2con & (T2CON_TR2 | T2CON_CT2)) == T2CON_TR2)
+		return 0;
+	if (tcon & TCON_TR1) {
+		if ((tmod & 0x03) == 3)
+			return 0;
+		if (!(tmod & 0x40) && (tmod & 0x30) != 0x30)
+			return 0;
+	}
+	*room = ~0UL;
+	if (!(tcon & TCON_TR0))
+		return 1;
+	if (!(tmod & 0x04) || (tmod & 0x08))
+		return 0;
+	switch (tmod & 0x03) {
+	case 0:
+		left = 0x2000 - ((c->sfr[SFR_TH0 & 0x7f] << 5) |
+		    (c->sfr[SFR_TL0 & 0x7f] & 0x1f));
+		break;
+	case 1:
+		left = 0x10000 - ((c->sfr[SFR_TH0 & 0x7f] << 8) |
+		    c->sfr[SFR_TL0 & 0x7f]);
+		break;
+	default:
+		left = 0x100 - c->sfr[SFR_TL0 & 0x7f];
+		break;
+	}
+	/* a pulse already seen may be about to overflow it */
+	if (left <= c->t0_pulses)
+		return 0;
+	*room = left - c->t0_pulses - 1;
+	return 1;
+}
+
+void
+mcs51_t0_add(struct mcs51 *c, unsigned long n)
+{
+	switch (c->sfr[SFR_TMOD & 0x7f] & 0x03) {
+	case 0:
+		n += (c->sfr[SFR_TH0 & 0x7f] << 5) |
+		    (c->sfr[SFR_TL0 & 0x7f] & 0x1f);
+		c->sfr[SFR_TH0 & 0x7f] = n >> 5;
+		c->sfr[SFR_TL0 & 0x7f] = n & 0x1f;
+		break;
+	case 1:
+		n += (c->sfr[SFR_TH0 & 0x7f] << 8) | c->sfr[SFR_TL0 & 0x7f];
+		c->sfr[SFR_TH0 & 0x7f] = n >> 8;
+		c->sfr[SFR_TL0 & 0x7f] = n;
+		break;
+	default:
+		c->sfr[SFR_TL0 & 0x7f] += n;
+		break;
+	}
+}
+
 static uint8_t
 sfr_read(struct mcs51 *c, uint8_t addr, int rmw)
 {
 	uint8_t v;
 
 	switch (addr) {
+	case SFR_TL0:
+	case SFR_TH0:
+	case SFR_TL1:
+	case SFR_TH1:
+	case SFR_TL2:
+	case SFR_TH2:
+		c->noticed = 1;
+		return S(addr);
 	case SFR_P0:
 	case SFR_P1:
 	case SFR_P2:
@@ -470,6 +553,7 @@ interrupts(struct mcs51 *c)
 	if (c->irq_active != 0 && prio <= c->irq_prio)
 		return 0;
 
+	c->noticed = 1;
 	push(c, c->pc);
 	push(c, c->pc >> 8);
 	c->pc = (source << 3) | 3;
@@ -499,7 +583,7 @@ interrupts(struct mcs51 *c)
 int
 mcs51_step(struct mcs51 *c)
 {
-	uint8_t before, op;
+	uint8_t before, flags, op;
 	int i, n;
 
 	n = interrupts(c);
@@ -514,11 +598,14 @@ mcs51_step(struct mcs51 *c)
 		execute(c, op);
 	}
 
+	flags = pending(c);
 	for (i = n; i > 1; i--)
 		timers(c);
 	before = pending(c);
 	timers(c);
 	c->irq_delayed |= pending(c) & ~before;
+	if (pending(c) != flags)
+		c->noticed = 1;
 
 	return n;
 }

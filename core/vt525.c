@@ -45,6 +45,7 @@
 #define T0_PERIOD	(LINE * 13 / 12)	/* XXX one per displayed line */
 #define USEC(n)		((n) * UNITS_PER_SEC / 1000000)
 #define NEVER		UINT64_MAX
+#define MARK_EVERY	2048			/* instructions */
 
 #define RAM_SIZE	0x200000
 #define LOW_RAM		0x20000
@@ -136,6 +137,7 @@ struct vt525 {
 	const uint8_t	*rom;
 	int		 known;		/* the firmware is the one FW_* fit */
 	unsigned int	 bells;
+	int		 nblink;	/* cells that blink */
 	uint8_t		*ram;
 	struct vt525_cell *cells;
 	uint64_t	 now;
@@ -148,6 +150,15 @@ struct vt525 {
 	uint8_t		 p1;
 	uint8_t		 page;
 	uint8_t		 latch;		/* RAM read pipeline */
+
+	/* passing over loops that wait; see wait_loop() */
+	int		 noskip;
+	int		 busy;		/* something the program can see changed */
+	unsigned int	 since;		/* instructions since the mark was set */
+	uint64_t	 mark_time;
+	const uint8_t	*mark_code;
+	struct mcs51	 mark;
+	uint8_t		 mark_latch;
 	uint8_t		 regs[0x80];
 	uint8_t		 mover[8];
 	uint8_t		 mover_data;
@@ -193,6 +204,7 @@ static void	mover_command(struct vt525 *, uint8_t);
 static void	cell_command(struct vt525 *, uint8_t);
 static void	update_int0(struct vt525 *);
 static void	update_int1(struct vt525 *);
+static void	wait_loop(struct vt525 *, uint64_t);
 static void	events(struct vt525 *);
 static void	schedule(struct vt525 *);
 
@@ -338,12 +350,108 @@ void
 vt525_run(struct vt525 *vt, uint64_t usec)
 {
 	uint64_t end = vt->now + USEC(usec);
+	int p, rearm = 0;
+
+	/* A host that had nothing to send is asked again now. */
+	for (p = 0; p < VT525_PORTS; p++)
+		if (vt->uart[p].rx_next == NEVER &&
+		    vt->uart[p].host.rx != NULL) {
+			vt->uart[p].rx_next = vt->now;
+			rearm = 1;
+		}
+	if (rearm)
+		schedule(vt);
 
 	while (vt->now < end) {
 		vt->now += (uint64_t)mcs51_step(&vt->cpu) * CYCLE;
 		if (vt->now >= vt->next)
 			events(vt);
+		if (vt->cpu.pc == vt->mark.pc || ++vt->since > MARK_EVERY)
+			wait_loop(vt, end);
 	}
+}
+
+/*
+ * The firmware waits for something to do in a loop that polls memory,
+ * which would take all of a processor to run as written.  Instead, see
+ * that it is going round in circles and jump ahead.
+ *
+ * A place in the program is marked, with a copy of the processor's state.
+ * If the program comes back to it with the same state, having written
+ * nothing, read nothing that changes by itself, and with nothing having
+ * happened in the hardware meanwhile, it will keep on doing so until
+ * something does happen.  Whole turns of the loop are then passed over, up
+ * to the next thing due to happen; what the program does afterwards is
+ * just what it would have done had the turns been run.
+ */
+static void
+wait_loop(struct vt525 *vt, uint64_t end)
+{
+	struct mcs51 *c = &vt->cpu, *m = &vt->mark;
+	uint64_t period, until, turns;
+	unsigned long room, pulses;
+	int p, same;
+
+	same = !vt->noskip && !vt->busy && !c->noticed && c->pc == m->pc &&
+	    c->code == vt->mark_code && vt->latch == vt->mark_latch &&
+	    c->lines == m->lines && c->irq_active == m->irq_active &&
+	    c->irq_delayed == m->irq_delayed && c->irq_prio == m->irq_prio &&
+	    memcmp(c->iram, m->iram, sizeof(c->iram)) == 0;
+	if (same) {
+		/* the timer counting lines may have moved on */
+		m->sfr[SFR_TL0 & 0x7f] = c->sfr[SFR_TL0 & 0x7f];
+		m->sfr[SFR_TH0 & 0x7f] = c->sfr[SFR_TH0 & 0x7f];
+		same = memcmp(c->sfr, m->sfr, sizeof(c->sfr)) == 0;
+	}
+	period = vt->now - vt->mark_time;
+
+	if (same && period > 0 && mcs51_steady(c, &room)) {
+		until = end;
+		if (vt->vblank_next < until)
+			until = vt->vblank_next;
+		if (vt->kbd_next < until)
+			until = vt->kbd_next;
+		if (vt->kbd_bat < until)
+			until = vt->kbd_bat;
+		for (p = 0; p < VT525_PORTS; p++) {
+			if (vt->uart[p].tx_done < until)
+				until = vt->uart[p].tx_done;
+			if (vt->uart[p].rx_next < until)
+				until = vt->uart[p].rx_next;
+		}
+		/* the pulse that overflows the timer is not passed over */
+		if (room != ~0UL && room < (NEVER - vt->t0_next) / T0_PERIOD &&
+		    vt->t0_next + room * T0_PERIOD < until)
+			until = vt->t0_next + room * T0_PERIOD;
+
+		if (until > vt->now && (turns = (until - vt->now - 1) /
+		    period) > 0) {
+			vt->now += turns * period;
+			if (vt->now >= vt->t0_next) {
+				pulses = (vt->now - vt->t0_next) / T0_PERIOD +
+				    1;
+				vt->t0_next += pulses * T0_PERIOD;
+				if (room != ~0UL)
+					mcs51_t0_add(c, pulses);
+				schedule(vt);
+			}
+		}
+	}
+
+	*m = *c;
+	vt->mark_code = c->code;
+	vt->mark_latch = vt->latch;
+	vt->mark_time = vt->now;
+	vt->since = 0;
+	vt->busy = 0;
+	c->noticed = 0;
+}
+
+/* Run every instruction, as when they are being compared with others. */
+void
+vt525_noskip(struct vt525 *vt, int on)
+{
+	vt->noskip = on;
 }
 
 /* Microseconds since reset. */
@@ -363,12 +471,35 @@ vt525_serial(struct vt525 *vt, int p, const struct vt525_serial *host)
 	schedule(vt);
 }
 
-/* A key, by its LK411 scan code, went down or came up. */
-void
+/*
+ * A key, by its LK411 scan code, went down or came up.  Returns 0 if the
+ * terminal took no notice, as of a key that is said to go down again.
+ */
+int
 vt525_key(struct vt525 *vt, uint8_t code, int down)
 {
-	lk411_key(&vt->kbd, code, down);
+	if (!lk411_key(&vt->kbd, code, down))
+		return 0;
 	kbd_kick(vt);
+	return 1;
+}
+
+/*
+ * Make one terminal the same as another made from the same ROM, as to
+ * go back to a state that was kept.
+ */
+void
+vt525_copy(struct vt525 *dst, const struct vt525 *src)
+{
+	uint8_t *ram = dst->ram;
+	struct vt525_cell *cells = dst->cells;
+
+	memcpy(ram, src->ram, RAM_SIZE);
+	memcpy(cells, src->cells, ROWS * COLS * sizeof(*cells));
+	*dst = *src;
+	dst->ram = ram;
+	dst->cells = cells;
+	dst->cpu.arg = dst;
 }
 
 /*
@@ -530,6 +661,9 @@ ram_read(struct vt525 *vt, uint32_t addr)
 static void
 ram_write(struct vt525 *vt, uint32_t addr, uint8_t v)
 {
+	if (vt->ram[addr] == v)
+		return;
+	vt->busy = 1;
 	vt->ram[addr] = v;
 	if ((addr >= FONT_RAM && addr < LOW_RAM) ||
 	    (addr >= LINE_TABLE && addr < LINE_TABLE + 0x100))
@@ -586,6 +720,8 @@ port(void *arg, int n, uint8_t v)
 
 	if (n != 1)
 		return;
+	if ((vt->p1 ^ v) & 0x06)
+		vt->busy = 1;
 	vt->p1 = v;
 	vt->cpu.code = vt->rom + ((size_t)((v >> 4) & 7) << 16);
 	ee_lines(&vt->ee, (v >> 1) & 1, (v >> 2) & 1);
@@ -596,14 +732,21 @@ io_read(struct vt525 *vt, uint8_t reg)
 {
 	int d;
 
-	if (reg >= 0x20 && reg < 0x28)
+	/*
+	 * What a serial port's registers read as changes only when the
+	 * port does something, which sets busy itself.
+	 */
+	if (reg >= 0x20 && reg < 0x28) {
+		vt->busy = 1;
 		return dac_read(vt, reg & 7);
+	}
 	switch (reg) {
 	case REG_MOVERDATA:
 		return vt->mover_data;
 	case REG_KBDRX:
 		return vt->kbd_rx;
 	case REG_STATUS:
+		vt->busy = 1;		/* the clock line is in it */
 		return vt->kbd_status | (vt->vblank_int ? STATUS_VBLANK : 0) |
 		    (kbd_clock(vt) ? STATUS_KBDCLK : 0);
 	}
@@ -617,6 +760,10 @@ io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
 {
 	int d;
 
+	/* Setting a page that is set already changes nothing. */
+	if (!((reg == REG_PAGE && vt->page == v) || ((reg == REG_SESSION ||
+	    reg == REG_PORT) && vt->regs[reg] == v)))
+		vt->busy = 1;
 	if (reg >= 0x20 && reg < 0x28) {
 		dac_write(vt, reg & 7, v);
 		return;
@@ -647,6 +794,15 @@ io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
 			vt->bells++;
 		break;
 	case REG_LINESEL:
+		/*
+		 * The firmware goes from one line table to the other every
+		 * second, mostly with the same in both.
+		 */
+		if (((vt->regs[reg] ^ v) & 0x02) &&
+		    memcmp(&vt->ram[LINE_TABLE], &vt->ram[LINE_TABLE + 0x80],
+		    0x80) != 0)
+			vt->generation++;
+		break;
 	case REG_MODE:
 		if (vt->regs[reg] != v)
 			vt->generation++;
@@ -694,9 +850,9 @@ static void
 cell_command(struct vt525 *vt, uint8_t cmd)
 {
 	const uint8_t *m = vt->mover;
-	struct vt525_cell *cell;
+	struct vt525_cell *cell, new;
 	unsigned int col = m[3], count = -m[6] & 0xff;
-	int half = 0;
+	int half = 0, changed = 0;
 
 	if (cmd != 0x9c && cmd != 0x9e)
 		return;
@@ -704,14 +860,22 @@ cell_command(struct vt525 *vt, uint8_t cmd)
 		count = 0x100;
 	for (; count != 0 && col < COLS; count--, col++, half ^= 1) {
 		cell = &vt->cells[m[4] * COLS + col];
-		cell->ch = cmd == 0x9c ? m[0] : 0;
-		cell->attr = cmd == 0x9c ? m[1] : 0;
-		cell->rend = vt->regs[REG_REND];
-		cell->color = vt->regs[REG_COLOR];
-		cell->size = vt->regs[REG_SIZE];
-		cell->half = half;
+		new.ch = cmd == 0x9c ? m[0] : 0;
+		new.attr = cmd == 0x9c ? m[1] : 0;
+		new.rend = vt->regs[REG_REND];
+		new.color = vt->regs[REG_COLOR];
+		new.size = vt->regs[REG_SIZE];
+		new.half = half;
+		if (memcmp(cell, &new, sizeof(new)) != 0) {
+			/* some of these may not be on the screen */
+			vt->nblink += !!(new.rend & VT525_REND_BLINK) -
+			    !!(cell->rend & VT525_REND_BLINK);
+			*cell = new;
+			changed = 1;
+		}
 	}
-	vt->generation++;
+	if (changed)
+		vt->generation++;
 }
 
 /* INT0: keyboard byte received or vertical interrupt. */
@@ -744,14 +908,17 @@ events(struct vt525 *vt)
 		vt->t0_next += T0_PERIOD;
 	}
 	while (vt->now >= vt->vblank_next) {
+		vt->busy = 1;
 		vt->vblank_int = 1;
 		update_int0(vt);
 		vt->vblank_next += FRAME;
-		if (++vt->frame % BLINK_FRAMES == 0)
+		if (++vt->frame % BLINK_FRAMES == 0 && vt->nblink > 0)
 			vt->generation++;
 	}
-	if (vt->now >= vt->kbd_next || vt->now >= vt->kbd_bat)
+	if (vt->now >= vt->kbd_next || vt->now >= vt->kbd_bat) {
+		vt->busy = 1;
 		kbd_events(vt);
+	}
 	for (p = 0; p < VT525_PORTS; p++)
 		if (vt->now >= vt->uart[p].tx_done ||
 		    vt->now >= vt->uart[p].rx_next)
@@ -908,6 +1075,7 @@ uart_events(struct vt525 *vt, int p)
 	int loopback = (u->regs[UART_CONTROL] & 0x80) != 0;
 
 	if (vt->now >= u->tx_done) {
+		vt->busy = 1;
 		u->tx_done = NEVER;
 		u->tx_busy = 0;
 		if (loopback)
@@ -920,6 +1088,7 @@ uart_events(struct vt525 *vt, int p)
 
 	if (vt->now >= u->rx_next) {
 		if (u->rx_byte >= 0) {
+			vt->busy = 1;
 			if (!loopback)
 				uart_rx(vt, p, u->rx_byte);
 			u->rx_byte = -1;
@@ -933,7 +1102,9 @@ uart_events(struct vt525 *vt, int p)
 			if (!loopback && u->regs[UART_COMMAND] == 0x03 &&
 			    u->count + 1 < room)
 				u->rx_byte = u->host.rx(u->host.arg);
-			u->rx_next = vt->now + uart_char(u, 1);
+			/* with nothing to come, wait for vt525_run() */
+			u->rx_next = u->rx_byte >= 0 ?
+			    vt->now + uart_char(u, 1) : NEVER;
 		}
 	}
 }

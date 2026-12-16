@@ -86,10 +86,12 @@ void		 vt525_free(struct vt525 *);
 void		 vt525_reset(struct vt525 *);
 void		 vt525_run(struct vt525 *, uint64_t);
 uint64_t	 vt525_time(const struct vt525 *);
+void		 vt525_noskip(struct vt525 *, int);
+void		 vt525_copy(struct vt525 *, const struct vt525 *);
 int		 vt525_online(const struct vt525 *);
 
 void		 vt525_serial(struct vt525 *, int, const struct vt525_serial *);
-void		 vt525_key(struct vt525 *, uint8_t, int);
+int		 vt525_key(struct vt525 *, uint8_t, int);
 int		 vt525_leds(const struct vt525 *);
 unsigned int	 vt525_bells(const struct vt525 *);
 int		 vt525_session(const struct vt525 *);

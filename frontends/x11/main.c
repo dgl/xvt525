@@ -38,6 +38,8 @@
 
 #define SLICE		10		/* ms between looks at the world */
 #define MAXSLICE	100		/* ms of terminal time made up at once */
+#define LOOKAHEAD	500		/* ms the terminal is run on when idle */
+#define MAXLOOKAHEAD	8000		/* when it has been idle for a while */
 #define BOOTLIMIT	60000000	/* us of start-up run at full speed */
 #define SETTLE		1500000		/* us from port running to listening */
 #define NVRAMDELAY	1000		/* ms from a change to writing it out */
@@ -296,7 +298,10 @@ main(int argc, char *argv[])
 	const char *errstr, *nvram = NULL, *rompath = NULL, *term = "vt525";
 	char title[80], icon[80], shown_title[80] = "", shown_icon[80] = "";
 	unsigned int bells;
-	int64_t last, now, elapsed, dirty_at = -1;
+	int64_t last, now, elapsed, ahead = 0, dirty_at = -1;
+	int64_t lookahead = LOOKAHEAD;
+	int timeout;
+	struct vt525 *keep;
 	pid_t pid;
 	int ch, nvfd, scale = 1, uflag = -1, status;
 
@@ -374,6 +379,8 @@ main(int argc, char *argv[])
 	inlen = 5;
 
 	bells = vt525_bells(vt);	/* it rang at power on */
+	if ((keep = vt525_new(rom, VT525_ROM_SIZE)) == NULL)
+		err(1, NULL);
 
 	/* Everything is open; all that is left is reading and writing. */
 	if (pledge("stdio", NULL) == -1)
@@ -421,13 +428,57 @@ main(int argc, char *argv[])
 			dirty_at = -1;
 		}
 
+		/*
+		 * With nothing going to or from the terminal, run it on
+		 * until it changes the screen or has something to say, and
+		 * sleep until the time that happens at, so that an idle
+		 * terminal wakes us only to blink its cursor.  A copy is
+		 * kept of it as it is now, in case we are woken sooner.
+		 */
+		timeout = SLICE;
+		if (x_pending())
+			timeout = 0;
+		else if (inpos == inlen && outlen == 0 && dirty_at == -1) {
+			unsigned int gen = vt525_generation(vt);
+
+			vt525_copy(keep, vt);
+			while (ahead < lookahead && outlen == 0 &&
+			    vt525_generation(vt) == gen &&
+			    vt525_bells(vt) == bells) {
+				vt525_run(vt, SLICE * 1000);
+				ahead += SLICE;
+			}
+		}
+		if (ahead > 0)
+			timeout = ahead;
+
 		pfd[1].events = 0;
 		if (inpos == inlen)
 			pfd[1].events |= POLLIN;
-		if (outlen > 0)
+		if (outlen > 0 && ahead == 0)
 			pfd[1].events |= POLLOUT;
-		if (poll(pfd, 2, SLICE) == -1 && errno != EINTR)
+		if (poll(pfd, 2, timeout) == -1 && errno != EINTR)
 			err(1, "poll");
+
+		if (ahead > 0) {
+			/*
+			 * Woken before that time, there may be something
+			 * for the terminal: go back to how it was, to be
+			 * run for the time that has really passed.
+			 */
+			if (now_ms() - last < ahead) {
+				vt525_copy(vt, keep);
+				outlen = 0;
+				lookahead = LOOKAHEAD;
+			} else {
+				last += ahead;
+				/* left alone: look further next time */
+				if (ahead == lookahead &&
+				    lookahead < MAXLOOKAHEAD)
+					lookahead *= 2;
+			}
+			ahead = 0;
+		}
 
 		if (!x_events(vt))
 			break;

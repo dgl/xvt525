@@ -52,5 +52,6 @@ int	 x_events(struct vt525 *);
 void	 x_draw(const struct vt525 *);
 void	 x_title(const char *, const char *);
 void	 x_bell(void);
+int	 x_pending(void);
 
 #endif /* EXTERN_H */

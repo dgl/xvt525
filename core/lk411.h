@@ -37,7 +37,7 @@ struct lk411 {
 void	lk411_reset(struct lk411 *);
 void	lk411_selftest(struct lk411 *);
 int	lk411_command(struct lk411 *, uint8_t);
-void	lk411_key(struct lk411 *, uint8_t, int);
+int	lk411_key(struct lk411 *, uint8_t, int);
 int	lk411_get(struct lk411 *);
 void	lk411_unget(struct lk411 *);
 
