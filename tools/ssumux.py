@@ -11,6 +11,8 @@ Protocol as described in https://github.com/mmastrac/blaze/blob/main/architectur
 from a VT420), with the differences seen on VT520/VT525 firmware V2.1 noted in
 re/notes/tdsmp.md. Commands are DC4 opcode parameters FS; parameters are value + 40h.
 
+  ssumux.py --plain --listen 2323 ...               one session, no multiplexing (faster)
+
 --utf8 lets UTF-8 programs run on the terminal, which knows only 8-bit character sets. Output is
 turned into ISO Latin-1 where that has the character, line drawing into the DEC Special Graphics
 set (reached through G3 with a single shift, so the program's own G0/G1/GR use is left alone),
@@ -146,11 +148,43 @@ class Session:
         self.utf8 = Utf8Output() if ARGS.utf8 else None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
+            for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGTSTP):     # may be ignored if we run in the background
+                signal.signal(sig, signal.SIG_DFL)
             os.environ['TERM'] = term
             os.environ['SSU_SESSION'] = str(number)
             os.execvp(command[0], command)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', ARGS.rows, ARGS.columns, 0, 0))
         self.alive = True
+
+    def interrupts(self, data):
+        """Is there a key in data that makes the tty driver signal the program and flush its output?"""
+        try:
+            attr = termios.tcgetattr(self.fd)
+        except termios.error:
+            return False
+        if not attr[3] & termios.ISIG or attr[3] & termios.NOFLSH:
+            return False
+        return any(attr[6][i][0] in data for i in (termios.VINTR, termios.VQUIT, termios.VSUSP) if attr[6][i] != b'\0')
+
+    def keys(self, data):
+        """Keyboard input for the program. An interrupt key also throws away the output from before it: what we
+        hold and what the program has already written to the pty (Linux leaves several kilobytes there).
+        The end of it is kept, as that is where the program's reaction to the key is."""
+        os.write(self.fd, utf8_input(data) if self.utf8 else data)
+        if not self.interrupts(data):
+            return
+        tail, deadline = b'', time.time() + 0.2
+        while time.time() < deadline and select.select([self.fd], [], [], 0.03)[0]:
+            try:
+                tail = (tail + os.read(self.fd, 65536))[-512:]
+            except OSError:
+                break
+        if len(tail) == 512 and b'\n' in tail:
+            tail = tail[tail.index(b'\n') + 1:]
+        if self.utf8:
+            self.utf8 = Utf8Output()
+            tail = self.utf8.feed(tail)
+        self.pending = tail
 
 
 class Mux:
@@ -164,6 +198,8 @@ class Mux:
         self.paused = False         # terminal sent XOFF
         self.out = b''
         self.last_probe = 0
+        self.unanswered = 0
+        self.parity_hint = False
         self.budget = 0
         self.last_flush = time.time()
 
@@ -178,7 +214,7 @@ class Mux:
     def flush(self):
         """Write no faster than the line: what is already in a buffer cannot be held back by XOFF."""
         now = time.time()
-        self.budget = min(self.budget + (now - self.last_flush) * ARGS.baud / 10, 32)
+        self.budget = min(self.budget + (now - self.last_flush) * ARGS.baud / 10, max(32, ARGS.baud / 400))
         self.last_flush = now
         n = min(len(self.out), int(self.budget))
         if n and not self.paused:
@@ -211,6 +247,10 @@ class Mux:
 
     # ---- receiving
     def received(self, data):
+        if not self.enabled and bytes([DC4 | 0x80]) in data and not self.parity_hint:
+            self.parity_hint = True
+            print('ssumux: the terminal answers with the top bit set: it is sending 7 bits with parity. '
+                  'Set Word size to 8 bits and Parity to None (Set-Up, Communication).', file=sys.stderr, flush=True)
         for b in data:
             if b == XOFF:                   # link level, wherever it appears
                 self.paused = True
@@ -223,8 +263,10 @@ class Mux:
                 elif b == FS:
                     body, self.command = bytes(self.command), None
                     self.handle(body)
-                else:
+                elif len(self.command) < 64:
                     self.command.append(b)
+                else:                       # not a command: noise
+                    self.command = None
             elif b == DC4:
                 self.command = bytearray()
             elif self.enabled:
@@ -234,7 +276,7 @@ class Mux:
         s = self.rx_session
         if s and s.alive:
             s.granted -= len(data)
-            os.write(s.fd, utf8_input(data) if s.utf8 else data)
+            s.keys(data)
             self.grant(s)
 
     def session(self, code):
@@ -246,6 +288,7 @@ class Mux:
             return
         op, p = body[0:1], body[1:]
         if op == b'!':
+            self.unanswered = 0
             if p[:1] == b'@':               # terminal says it is disabled: start again and say we are enabled
                 self.enabled = False
                 self.rx_session = self.tx_session = None
@@ -255,11 +298,15 @@ class Mux:
                 self.send_command(b'!A' + p[1:2] + bytes([0x40 + len(self.sessions)]))
             else:                           # answer to our probe
                 self.send_command(b'=!a@')
-                self.start()
+                if p[:1] == b'B':           # it still has sessions from an earlier host: have it name them
+                    self.enabled = True
+                    self.send_command(b';')
+                else:
+                    self.start()
         elif op == b'=':
             if p[:1] == b'!' and p[-1:] == b'@':
                 self.start()
-            elif p[:1] == b'"' and p[-1:] == b'@':
+            elif p[:1] == b'"' and p[-1:] in b'@c':      # c: seen when the terminal has the session open already
                 s = self.session(p[1])
                 if s:
                     s.open = True
@@ -311,6 +358,11 @@ class Mux:
         elif op == b'?':
             s = self.session(p[0])
             self.send_command(b'=?' + p[:1] + (b'@' if s and s.open else b'e'))
+        elif op == b'<':                    # the terminal starts naming its sessions
+            self.send_command(b'=<a@')
+        elif op == b'>':                    # ... and has finished: open the ones it did not name
+            self.send_command(b'=>a@')
+            self.open_all()
         elif op == b';':
             self.send_command(b'=;a@')
             self.send_command(b'<')
@@ -332,22 +384,32 @@ class Mux:
         while any(s.alive for s in self.sessions.values()):
             if not self.enabled and time.time() - self.last_probe > 2:
                 self.last_probe = time.time()
+                self.unanswered += 1
+                if self.unanswered == 5:
+                    print('ssumux: no answer from the terminal yet. It answers only when two or more sessions are '
+                          'assigned to this port (Set-Up, Communication, Port select) and the speeds agree; '
+                          '-vv shows what it sends.', file=sys.stderr, flush=True)
+                self.paused = False         # line noise before the link is up may have looked like XOFF or DC4
+                self.command = None
                 self.send_command(b'!@A' + bytes([0x40 + len(self.sessions)]))
             for s in self.sessions.values():
                 self.pump(s)
-            fds = [self.rfd] + [s.fd for s in self.sessions.values() if s.alive and len(s.pending) < 4096]
-            r, _, _ = select.select(fds, [], [], 0.01 if self.out and not self.paused else 0.5)
             self.flush()
+            # little is read ahead of what the terminal has taken, so that the program is the one that waits
+            fds = [self.rfd] + [s.fd for s in self.sessions.values() if s.alive and len(s.pending) < 256]
+            r, _, _ = select.select(fds, [], [], 0.002 if self.out and not self.paused else 0.5)
             for fd in r:
                 if fd == self.rfd:
                     data = os.read(fd, 4096)
                     if not data:
                         return
+                    if ARGS.verbose > 1:
+                        log('rx', data)
                     self.received(data)
                 else:
                     s = next(s for s in self.sessions.values() if s.fd == fd)
                     try:
-                        data = os.read(fd, 1024)
+                        data = os.read(fd, 512)
                     except OSError:
                         data = b''
                     if data:
@@ -357,6 +419,41 @@ class Mux:
                         if s.open:
                             s.open = False
                             self.send_command(b'.' + bytes([0x40 + s.number]) + b'@')
+
+
+def run_plain(rfd, wfd, s):
+    """One session, no multiplexing: bytes straight through, XON/XOFF from the terminal honoured."""
+    paused, budget, last = False, 0, time.time()
+    while s.alive:
+        now = time.time()
+        budget = min(budget + (now - last) * ARGS.baud / 10, max(32, ARGS.baud / 400))
+        last = now
+        n = min(len(s.pending), int(budget))
+        if n and not paused:
+            n = os.write(wfd, s.pending[:n])
+            s.pending = s.pending[n:]
+            budget -= n
+        fds = [rfd] + ([s.fd] if len(s.pending) < 256 else [])
+        r, _, _ = select.select(fds, [], [], 0.002 if s.pending and not paused else 0.5)
+        if rfd in r:
+            data = os.read(rfd, 4096)
+            if not data:
+                return
+            keys = bytes(b for b in data if b not in (XON, XOFF))
+            for b in data:
+                if b in (XON, XOFF):
+                    paused = b == XOFF
+            if keys:
+                s.keys(keys)
+        if s.fd in r:
+            try:
+                data = os.read(s.fd, 512)
+            except OSError:
+                data = b''
+            if data:
+                s.pending += s.utf8.feed(data) if s.utf8 else data
+            else:
+                s.alive = False
 
 
 def main():
@@ -369,8 +466,10 @@ def main():
     ap.add_argument('--term', default='vt520')
     ap.add_argument('--rows', type=int, default=24)
     ap.add_argument('--columns', type=int, default=80)
+    ap.add_argument('--plain', action='store_true', help='one session without TD/SMP (the terminal in its default '
+                    'port assignment); about 2.5 times the throughput')
     ap.add_argument('--utf8', action='store_true', help='translate between UTF-8 programs and the terminal')
-    ap.add_argument('-v', '--verbose', action='store_true', help='log protocol commands to stderr')
+    ap.add_argument('-v', '--verbose', action='count', default=0, help='log protocol commands to stderr; twice: received bytes too')
     ap.add_argument('command', nargs=argparse.REMAINDER)
     ARGS = ap.parse_args()
     T0 = time.time()
@@ -398,6 +497,9 @@ def main():
         ap.error('give --listen or --device')
 
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    if ARGS.plain:
+        run_plain(rfd, wfd, Session(1, command, ARGS.term))
+        return
     sessions = {n: Session(n, command, ARGS.term) for n in range(1, ARGS.sessions + 1)}
     Mux(rfd, wfd, sessions).run()
 
