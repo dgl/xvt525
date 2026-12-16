@@ -66,6 +66,7 @@
 #define FW_SESSION(n)	(LOW_RAM + (n) * 0x1800)
 #define FW_ICON		0x85c		/* in a session: length, text */
 #define FW_TITLE	0xd58
+#define FW_PORT		0x0b		/* low 4 bits: 1 comm1, 2 comm2, 0 none */
 #define FW_LIMITS	0x1502		/* bits 7-6 Fkey limit, 3 transmit */
 #define FW_MAXTITLE	64
 
@@ -554,6 +555,18 @@ vt525_session(const struct vt525 *vt)
 		return 0;
 	n = vt->ram[FW_ACTIVE];
 	return n >= 1 && n <= 4 ? n : 0;
+}
+
+/*
+ * The serial port a session is on, of Set-Up's Port select: 1 or 2, 0 if
+ * the session has none, -1 if it is not known.
+ */
+int
+vt525_port(const struct vt525 *vt, int n)
+{
+	if (!vt->known || n < 1 || n > 4)
+		return -1;
+	return vt->ram[FW_SESSION(n) + FW_PORT] & 0x0f;
 }
 
 /*

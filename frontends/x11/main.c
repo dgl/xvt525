@@ -91,6 +91,7 @@ static int		hurry;		/* ms to run the terminal on */
 static volatile sig_atomic_t gotchild;
 
 static __dead void usage(void);
+static int	sharing(const struct vt525 *);
 static void	line_speed(const struct vt525 *, int *, int *);
 static void	sigchld(int);
 static void	load_rom(const char *);
@@ -125,6 +126,20 @@ line_speed(const struct vt525 *vt, int *tx, int *rx)
 		if (*rx > MUXSPEED)
 			*rx = MUXSPEED;
 	}
+}
+
+/* Whether two or more of the terminal's sessions are on Comm1. */
+static int
+sharing(const struct vt525 *vt)
+{
+	int n, port, count = 0;
+
+	for (n = 1; n <= MUX_MAX; n++) {
+		if ((port = vt525_port(vt, n)) == -1)
+			return 1;	/* who knows: ask */
+		count += port == 1;
+	}
+	return count >= 2;
 }
 
 static __dead void
@@ -677,7 +692,12 @@ main(int argc, char *argv[])
 		if (elapsed > MAXSLICE)
 			elapsed = MAXSLICE;
 
-		if (nsessions > 1)
+		/*
+		 * A terminal whose sessions do not share Comm1 is not
+		 * asked whether it will carry them: it would show the
+		 * question on its screen.
+		 */
+		if (nsessions > 1 && (mux_enabled() || sharing(vt)))
 			mux_tick(now);
 		if (linepos == linelen)
 			fill();
