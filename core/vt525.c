@@ -154,6 +154,7 @@ struct vt525 {
 
 	/* passing over loops that wait; see wait_loop() */
 	int		 noskip;
+	unsigned int	 idles;
 	int		 busy;		/* something the program can see changed */
 	unsigned int	 since;		/* instructions since the mark was set */
 	uint64_t	 mark_time;
@@ -393,7 +394,7 @@ wait_loop(struct vt525 *vt, uint64_t end)
 	unsigned long room, pulses;
 	int p, same;
 
-	same = !vt->noskip && !vt->busy && !c->noticed && c->pc == m->pc &&
+	same = !vt->busy && !c->noticed && c->pc == m->pc &&
 	    c->code == vt->mark_code && vt->latch == vt->mark_latch &&
 	    c->lines == m->lines && c->irq_active == m->irq_active &&
 	    c->irq_delayed == m->irq_delayed && c->irq_prio == m->irq_prio &&
@@ -406,7 +407,16 @@ wait_loop(struct vt525 *vt, uint64_t end)
 	}
 	period = vt->now - vt->mark_time;
 
-	if (same && period > 0 && mcs51_steady(c, &room)) {
+	if (same && period > 0) {
+		/* waiting, and not for want of looking at what it was sent */
+		for (p = 0; p < VT525_PORTS; p++)
+			if (vt->uart[p].rx_byte >= 0 || vt->uart[p].count > 0)
+				break;
+		if (p == VT525_PORTS)
+			vt->idles++;
+	}
+
+	if (same && !vt->noskip && period > 0 && mcs51_steady(c, &room)) {
 		until = end;
 		if (vt->vblank_next < until)
 			until = vt->vblank_next;
@@ -453,6 +463,17 @@ void
 vt525_noskip(struct vt525 *vt, int on)
 {
 	vt->noskip = on;
+}
+
+/*
+ * A count of the times the terminal has been found waiting with nothing
+ * left to take of what it has been sent: when it has moved on, all that
+ * was sent before has been acted on.
+ */
+unsigned int
+vt525_idles(const struct vt525 *vt)
+{
+	return vt->idles;
 }
 
 /* Microseconds since reset. */
@@ -1114,8 +1135,13 @@ uart_events(struct vt525 *vt, int p)
 			    u->count + 1 < room)
 				u->rx_byte = u->host.rx(u->host.arg);
 			/* with nothing to come, wait for vt525_run() */
-			u->rx_next = u->rx_byte >= 0 ?
-			    vt->now + uart_char(u, 1) : NEVER;
+			if (u->rx_byte < 0)
+				u->rx_next = NEVER;
+			else if (u->rx_byte & VT525_RX_NOW) {
+				u->rx_byte &= 0xff;
+				u->rx_next = vt->now + USEC(20);
+			} else
+				u->rx_next = vt->now + uart_char(u, 1);
 		}
 	}
 }

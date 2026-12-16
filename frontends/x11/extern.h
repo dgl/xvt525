@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 struct vt525;
+struct vt525_cell;
 
 /* keymap.c */
 void	 keymap_init(void *, uint8_t [256]);
@@ -34,16 +35,43 @@ void	 host_paste(const unsigned char *, size_t, int);
 pid_t	 pty_spawn(int *, char **, const char *);
 
 /* utf8.c */
+#define UTF8_CHUNK	32	/* bytes translated at a time */
+#define UTF8_NFAST	UTF8_CHUNK
+
 struct utf8 {
 	uint32_t	cp;
 	int		need;
 	int		designated;
+	int		esc;		/* the last character was ESC */
+	int		string;		/* in a control string */
+	int		soft;		/* use the soft font */
+	uint32_t	held;		/* a character waiting for a place */
+	const uint8_t	*base;
+	struct {
+		size_t	start, len;
+	}		fast[UTF8_NFAST];
+	int		nfast;
 };
 
-#define UTF8_EXPAND	5	/* most bytes one byte of input can become */
+#define SOFT_MAX	270	/* most bytes to show one character */
+#define UTF8_EXPAND	(SOFT_MAX / 3)	/* most one byte of input can become */
 
-size_t	 utf8_to_terminal(struct utf8 *, const uint8_t *, size_t, uint8_t *);
+size_t	 utf8_to_terminal(struct utf8 *, const uint8_t *, size_t, uint8_t *,
+	    size_t *);
 size_t	 utf8_from_terminal(uint8_t, uint8_t [2]);
+
+/* font.c */
+#define FONT_ROWS	16
+void	 font_start(void);
+int	 font_render(uint32_t, int, int, int, uint16_t *);
+
+/* soft.c */
+void	 soft_begin(struct vt525 *, int);
+void	 soft_end(void);
+void	 soft_reset(void);
+int	 soft_ready(void);
+size_t	 soft_put(uint32_t, int, int *, uint8_t *, size_t *, int *);
+uint32_t soft_unicode(const struct vt525_cell *, int, int *);
 
 /* x11.c */
 void	 x_open(int);

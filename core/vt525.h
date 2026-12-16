@@ -36,6 +36,15 @@ struct vt525;
  * the terminal whenever the line is free and the terminal has room; it
  * returns -1 if there is none.  tx is given each byte the terminal sends.
  */
+/*
+ * What is connected to a serial port.  rx is asked for the next character
+ * to arrive, once a character time while the terminal has room, and
+ * returns -1 if there is none; with VT525_RX_NOW added to a character it
+ * arrives at once, not at the speed of the line.  tx is given each
+ * character the terminal sends.
+ */
+#define VT525_RX_NOW	0x100
+
 struct vt525_serial {
 	int	(*rx)(void *);
 	void	(*tx)(void *, uint8_t);
@@ -87,6 +96,7 @@ void		 vt525_free(struct vt525 *);
 void		 vt525_reset(struct vt525 *);
 void		 vt525_run(struct vt525 *, uint64_t);
 uint64_t	 vt525_time(const struct vt525 *);
+unsigned int	 vt525_idles(const struct vt525 *);
 void		 vt525_noskip(struct vt525 *, int);
 void		 vt525_copy(struct vt525 *, const struct vt525 *);
 int		 vt525_online(const struct vt525 *);

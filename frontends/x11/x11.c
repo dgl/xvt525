@@ -410,7 +410,8 @@ sel_range(const struct vt525_screen *s, int line, int *first, int *last)
 static int
 blank(const struct vt525_cell *cell)
 {
-	return (cell->attr & 0x03) == 0 && (cell->ch == 0 || cell->ch == ' ');
+	return cell->page == 0 && (cell->attr & 0x03) == 0 &&
+	    (cell->ch == 0 || cell->ch == ' ');
 }
 
 /* After a double click: take in the whole of the words at both ends. */
@@ -501,11 +502,11 @@ sel_text(const struct vt525 *vt)
 	uint32_t u;
 	char *buf;
 	size_t n = 0;
-	int l, c, first, last, end, more;
+	int l, c, first, last, end, more, second;
 
 	vt525_screen(vt, &s);
-	/* three bytes a character at most, and a newline a line */
-	buf = calloc((size_t)s.nlines + 1, VT525_MAXCOLS * 3 + 1);
+	/* four bytes a character at most, and a newline a line */
+	buf = calloc((size_t)s.nlines + 1, VT525_MAXCOLS * 4 + 1);
 	if (buf == NULL)
 		return NULL;
 	for (l = 0; l < s.nlines; l++) {
@@ -521,14 +522,26 @@ sel_text(const struct vt525 *vt)
 			vt525_cell(vt, s.lines[l].row, c, &cell);
 			if (cell.half)
 				continue;	/* a double width character */
-			u = blank(&cell) ? ' ' : vt525_unicode(&cell);
+			if (cell.page != 0) {
+				u = soft_unicode(&cell, s.cellwidth, &second);
+				if (second)
+					continue;
+				if (u == 0)
+					u = 0xfffd;
+			} else
+				u = blank(&cell) ? ' ' : vt525_unicode(&cell);
 			if (u < 0x80)
 				buf[n++] = u;
 			else if (u < 0x800) {
 				buf[n++] = 0xc0 | (u >> 6);
 				buf[n++] = 0x80 | (u & 0x3f);
-			} else {
+			} else if (u < 0x10000) {
 				buf[n++] = 0xe0 | (u >> 12);
+				buf[n++] = 0x80 | ((u >> 6) & 0x3f);
+				buf[n++] = 0x80 | (u & 0x3f);
+			} else {
+				buf[n++] = 0xf0 | (u >> 18);
+				buf[n++] = 0x80 | ((u >> 12) & 0x3f);
 				buf[n++] = 0x80 | ((u >> 6) & 0x3f);
 				buf[n++] = 0x80 | (u & 0x3f);
 			}

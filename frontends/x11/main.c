@@ -38,6 +38,9 @@
 
 #define SLICE		10		/* ms between looks at the world */
 #define MAXSLICE	100		/* ms of terminal time made up at once */
+#define HURRY		600		/* ms it takes to load a shape */
+#define MAXHURRY	3000
+#define MAXSTALL	1000		/* ms to wait for it to catch up */
 #define LOOKAHEAD	500		/* ms the terminal is run on when idle */
 #define MAXLOOKAHEAD	8000		/* when it has been idle for a while */
 #define BOOTLIMIT	60000000	/* us of start-up run at full speed */
@@ -47,7 +50,8 @@
 static uint8_t	rom[VT525_ROM_SIZE];
 
 /* From the program to the terminal: emptied before it is filled again. */
-static uint8_t	inbuf[1024 * UTF8_EXPAND];
+static uint8_t	inbuf[UTF8_CHUNK * UTF8_EXPAND > 1024 ?
+		    UTF8_CHUNK * UTF8_EXPAND : 1024];
 static size_t	inlen, inpos;
 
 /* From the terminal, and what is pasted, to the program. */
@@ -56,6 +60,12 @@ static size_t	outlen;
 
 static struct utf8	utf8;
 static int		translate;
+static struct vt525	*terminal;
+static int		fastpos;
+static uint8_t		raw[1024];	/* from the program, as it came */
+static size_t		rawlen, rawpos;
+static int64_t		stalled = -1;	/* since when, waiting to go on */
+static int		hurry;		/* ms to run the terminal on */
 static int		master = -1;
 static volatile sig_atomic_t gotchild;
 
@@ -74,7 +84,7 @@ static int64_t	now_ms(void);
 static __dead void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-Uu] [-n nvram] [-r rom] [-s scale] "
+	fprintf(stderr, "usage: %s [-FUu] [-n nvram] [-r rom] [-s scale] "
 	    "[-t term] [command [argument ...]]\n", getprogname());
 	exit(1);
 }
@@ -160,10 +170,28 @@ default_path(const char *file)
 static int
 rx(void *arg)
 {
+	int i, b;
+
 	(void)arg;
 	if (inpos == inlen)
 		return -1;
-	return inbuf[inpos++];
+	b = inbuf[inpos];
+	/* shapes for the soft font do not wait for the line */
+	for (i = fastpos; i < utf8.nfast; i++) {
+		if (inpos >= utf8.fast[i].start + utf8.fast[i].len) {
+			fastpos = i + 1;
+			continue;
+		}
+		if (inpos >= utf8.fast[i].start) {
+			b |= VT525_RX_NOW;
+			if (inpos == utf8.fast[i].start && hurry < MAXHURRY)
+				hurry += HURRY;
+		}
+		break;
+	}
+	if (++inpos == inlen && translate)
+		soft_end();
+	return b;
 }
 
 static void
@@ -240,24 +268,51 @@ host_paste(const unsigned char *data, size_t len, int isutf8)
 static int
 pty_read(void)
 {
-	uint8_t raw[1024];
+	size_t used;
 	ssize_t n;
 
 	if (inpos != inlen)
 		return 1;
-	if ((n = read(master, raw, sizeof(raw))) == -1) {
-		if (errno == EAGAIN || errno == EINTR)
+	if (stalled != -1) {
+		/* give up on it after a while */
+		if (!soft_ready() && now_ms() - stalled < MAXSTALL)
 			return 1;
-		return 0;		/* EIO: nothing has the other side open */
+	} else if (rawpos == rawlen) {
+		/*
+		 * A little at a time when it is to be translated, as which
+		 * shapes the soft font has room for depends on what is on
+		 * the screen.
+		 */
+		if ((n = read(master, raw, translate ? UTF8_CHUNK :
+		    sizeof(raw))) == -1) {
+			if (errno == EAGAIN || errno == EINTR)
+				return 1;
+			return 0;	/* EIO: nothing has the other side open */
+		}
+		if (n == 0)
+			return 0;
+		rawpos = 0;
+		rawlen = n;
 	}
-	if (n == 0)
-		return 0;
 	inpos = 0;
-	if (translate)
-		inlen = utf8_to_terminal(&utf8, raw, n, inbuf);
-	else {
-		memcpy(inbuf, raw, n);
-		inlen = n;
+	fastpos = 0;
+	utf8.nfast = 0;
+	if (translate) {
+		soft_begin(terminal, stalled == -1);
+		inlen = utf8_to_terminal(&utf8, raw + rawpos, rawlen - rawpos,
+		    inbuf, &used);
+		rawpos += used;
+		/*
+		 * Short of all of it, a place in the soft font may come
+		 * free when the terminal has caught up: wait for that.
+		 */
+		stalled = utf8.held != 0 ? now_ms() : -1;
+		if (inlen == 0)
+			soft_end();
+	} else {
+		inlen = rawlen;
+		memcpy(inbuf, raw, inlen);
+		rawpos = rawlen;
 	}
 	return 1;
 }
@@ -303,10 +358,13 @@ main(int argc, char *argv[])
 	int timeout;
 	struct vt525 *keep;
 	pid_t pid;
-	int ch, nvfd, scale = 1, uflag = -1, status;
+	int ch, noshapes = 0, nvfd, scale = 1, uflag = -1, status;
 
-	while ((ch = getopt(argc, argv, "n:r:s:t:Uu")) != -1) {
+	while ((ch = getopt(argc, argv, "Fn:r:s:t:Uu")) != -1) {
 		switch (ch) {
+		case 'F':
+			noshapes = 1;
+			break;
 		case 'n':
 			nvram = optarg;
 			break;
@@ -339,6 +397,11 @@ main(int argc, char *argv[])
 		uflag = strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
 	}
 	translate = uflag;
+	if (translate && !noshapes) {
+		/* before there is anything open for it to inherit */
+		font_start();
+		utf8.soft = 1;
+	}
 
 	if (rompath == NULL)
 		rompath = default_path("vt525.rom");
@@ -348,6 +411,7 @@ main(int argc, char *argv[])
 	load_rom(rompath);
 	if ((vt = vt525_new(rom, sizeof(rom))) == NULL)
 		err(1, NULL);
+	terminal = vt;
 	nvfd = open_nvram(nvram, vt525_nvram(vt));
 
 	x_open(scale);
@@ -397,6 +461,17 @@ main(int argc, char *argv[])
 		last = now;
 		if (elapsed > MAXSLICE)
 			elapsed = MAXSLICE;
+		/*
+		 * The terminal draws its whole screen again when given a
+		 * shape for its soft font.  That is our doing and not the
+		 * program's, so the time it takes is not waited for.
+		 */
+		if (stalled != -1 && hurry < MAXSLICE)
+			hurry = MAXSLICE;
+		if (hurry > 0) {
+			elapsed += hurry < MAXSLICE ? hurry : MAXSLICE;
+			hurry -= hurry < MAXSLICE ? hurry : MAXSLICE;
+		}
 		if (elapsed > 0)
 			vt525_run(vt, elapsed * 1000);
 
@@ -436,9 +511,10 @@ main(int argc, char *argv[])
 		 * kept of it as it is now, in case we are woken sooner.
 		 */
 		timeout = SLICE;
-		if (x_pending())
+		if (x_pending() || hurry > 0)
 			timeout = 0;
-		else if (inpos == inlen && outlen == 0 && dirty_at == -1) {
+		else if (inpos == inlen && rawpos == rawlen &&
+		    stalled == -1 && outlen == 0 && dirty_at == -1) {
 			unsigned int gen = vt525_generation(vt);
 
 			vt525_copy(keep, vt);
@@ -453,7 +529,7 @@ main(int argc, char *argv[])
 			timeout = ahead;
 
 		pfd[1].events = 0;
-		if (inpos == inlen)
+		if (inpos == inlen && rawpos == rawlen && stalled == -1)
 			pfd[1].events |= POLLIN;
 		if (outlen > 0 && ahead == 0)
 			pfd[1].events |= POLLOUT;

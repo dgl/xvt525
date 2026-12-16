@@ -20,7 +20,7 @@
 .Nd DEC VT525 video terminal for X
 .Sh SYNOPSIS
 .Nm vt525
-.Op Fl Uu
+.Op Fl FUu
 .Op Fl n Ar nvram
 .Op Fl r Ar rom
 .Op Fl s Ar scale
@@ -40,6 +40,9 @@ exits when the command does or when its window is closed.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl F
+Do not take the shapes of characters from fonts; see
+.Fl u .
 .It Fl n Ar nvram
 The file the terminal's saved settings are kept in.
 It is created if it does not exist.
@@ -70,8 +73,28 @@ A character that is not in ISO Latin-1 is shown from another of the
 terminal's sets if one has it: ISO Latin-2, Greek, Cyrillic, Hebrew and
 Latin-5, DEC Special Graphics for line drawing, DEC Technical for
 mathematical symbols and DEC Supplemental.
-Characters the terminal lacks are shown as the nearest it has, or as
+.Pp
+A character none of them has is given to the terminal as a character of
+its soft font, the set of 96 that a VT525 lets a program define the shapes
+of.
+Lines, blocks and Braille patterns are drawn to fit the cell; the shape of
+anything else is taken from a font on this machine that has the character,
+the first that
+.Xr fc-match 1
+lists for
+.Dq monospace
+that is not a font in colour.
+A character that is wide, as those of Chinese, Japanese and Korean are,
+takes two cells and two of the 96.
+When all are in use, one whose character is no longer on the screen is
+given to the next that is wanted.
+The fonts are read by a second process, which does nothing else.
+.Pp
+Characters that cannot be shown that way, or any the terminal lacks if
+.Fl F
+is given, are shown as the nearest it has, or as
 .Sq \&? .
+.Pp
 This is the default if the locale's character encoding is UTF-8.
 .El
 .Sh THE TERMINAL
@@ -162,6 +185,7 @@ default saved settings
 .Sh EXIT STATUS
 .Ex -std
 .Sh SEE ALSO
+.Xr fc-match 1 ,
 .Xr xterm 1 ,
 .Xr pty 4 ,
 .Xr terminfo 5
@@ -178,6 +202,17 @@ keyboard's indicators are not connected to anything.
 .Pp
 The window title and the session that pasted text is meant for are read
 from the firmware's memory, at places known for version 2.1 only.
+.Pp
+The soft font is the terminal's only one, so a program that loads its own
+and one that writes characters taken from fonts spoil each other's.
+The terminal draws the whole screen again when a character of it is
+defined, which takes it a quarter of a second;
+.Nm
+runs the terminal ahead of time for as long, so that it is not seen, but
+whatever the terminal times is that much out.
+No more than 96 cells of such characters that differ can be on the screen
+at once, and they are not replaced if the terminal's settings are recalled
+or reset in Set-Up.
 .Pp
 The window cannot be resized other than with
 .Fl s ,
