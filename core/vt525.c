@@ -138,6 +138,7 @@ struct vt525 {
 	int		 known;		/* the firmware is the one FW_* fit */
 	unsigned int	 bells;
 	int		 nblink;	/* cells that blink */
+	uint64_t	 softpages;	/* pages soft fonts were shown from */
 	uint8_t		*ram;
 	struct vt525_cell *cells;
 	uint64_t	 now;
@@ -666,6 +667,7 @@ ram_write(struct vt525 *vt, uint32_t addr, uint8_t v)
 	vt->busy = 1;
 	vt->ram[addr] = v;
 	if ((addr >= FONT_RAM && addr < LOW_RAM) ||
+	    ((vt->softpages >> (addr >> 15)) & 1) ||
 	    (addr >= LINE_TABLE && addr < LINE_TABLE + 0x100))
 		vt->generation++;
 }
@@ -845,6 +847,12 @@ mover_command(struct vt525 *vt, uint8_t cmd)
  * Display memory is addressed by row (in units of two scanlines) and
  * column.  There is one; the firmware repaints it to change session.
  * 9ch writes a character, 9eh erases.
+ *
+ * bch writes a character of a soft font, one a program has loaded.  Its
+ * shape is not looked up by character number as those of the built-in
+ * fonts are, but is in the 32K page of RAM the third register names, in
+ * the 2K block the high bits of the attribute byte name, at the offset
+ * that is the character number: 48 characters to a block.
  */
 static void
 cell_command(struct vt525 *vt, uint8_t cmd)
@@ -854,14 +862,15 @@ cell_command(struct vt525 *vt, uint8_t cmd)
 	unsigned int col = m[3], count = -m[6] & 0xff;
 	int half = 0, changed = 0;
 
-	if (cmd != 0x9c && cmd != 0x9e)
+	if (cmd != 0x9c && cmd != 0x9e && cmd != 0xbc)
 		return;
 	if (count == 0)
 		count = 0x100;
 	for (; count != 0 && col < COLS; count--, col++, half ^= 1) {
 		cell = &vt->cells[m[4] * COLS + col];
-		new.ch = cmd == 0x9c ? m[0] : 0;
-		new.attr = cmd == 0x9c ? m[1] : 0;
+		new.ch = cmd != 0x9e ? m[0] : 0;
+		new.attr = cmd != 0x9e ? m[1] : 0;
+		new.page = cmd == 0xbc ? m[2] & 0x3f : 0;
 		new.rend = vt->regs[REG_REND];
 		new.color = vt->regs[REG_COLOR];
 		new.size = vt->regs[REG_SIZE];
@@ -874,6 +883,8 @@ cell_command(struct vt525 *vt, uint8_t cmd)
 			changed = 1;
 		}
 	}
+	if (cmd == 0xbc)
+		vt->softpages |= 1ULL << (m[2] & 0x3f);
 	if (changed)
 		vt->generation++;
 }
@@ -1429,7 +1440,7 @@ vt525_unicode(const struct vt525_cell *cell)
 	int font = cell->attr & 0x03;
 	uint32_t c = 0;
 
-	if (font < 3)
+	if (cell->page == 0 && font < 3)
 		c = glyphs[font][cell->ch];
 	return c != 0 ? c : 0xfffd;
 }
@@ -1502,12 +1513,22 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 				 * in nibbles.  The low bits of the cell's
 				 * attribute byte choose the font.
 				 */
-				gcol = cell->ch >> 5;
-				if (cell->attr & 0x03)
-					gcol += 8 + (cell->attr & 0x03) * 8;
-				addr = FONT_RAM +
-				    ((cell->ch >> 3) & 3) * 0x4000 +
-				    (cell->ch & 7) * 0x800 + gr * 0x80;
+				if (cell->page != 0) {
+					/* a soft font; see cell_command() */
+					gcol = cell->ch & 0x7f;
+					addr = ((uint32_t)cell->page << 15) +
+					    (cell->attr >> 4) * 0x800 +
+					    gr * 0x80;
+					addr &= RAM_SIZE - 1;
+				} else {
+					gcol = cell->ch >> 5;
+					if (cell->attr & 0x03)
+						gcol += 8 +
+						    (cell->attr & 0x03) * 8;
+					addr = FONT_RAM +
+					    ((cell->ch >> 3) & 3) * 0x4000 +
+					    (cell->ch & 7) * 0x800 + gr * 0x80;
+				}
 				bits = vt->ram[addr + gcol] |
 				    (((vt->ram[addr + 0x50 + gcol / 2] >>
 				    ((gcol & 1) * 4)) & 3) << 8);

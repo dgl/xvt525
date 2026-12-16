@@ -50,6 +50,7 @@ struct vt525_cell {
 	uint8_t	color;		/* foreground << 4 | background */
 	uint8_t	size;		/* VT525_SIZE_* */
 	uint8_t	half;		/* right half of a double width character */
+	uint8_t	page;		/* soft font: 32K page of RAM it is in, or 0 */
 };
 
 #define VT525_REND_UNDERLINE	0x10
