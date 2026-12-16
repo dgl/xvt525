@@ -195,8 +195,8 @@ x_open(int s)
 	size->flags = PMinSize | PMaxSize;
 	size->min_width = size->max_width = width;
 	size->min_height = size->max_height = height;
-	class->res_name = "vt525";
-	class->res_class = "VT525";
+	class->res_name = "xvt525";
+	class->res_class = "XVT525";
 	wm->flags = InputHint;
 	wm->input = True;
 	XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, size, wm, class);

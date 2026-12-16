@@ -1,6 +1,6 @@
-PROG=	vt525
+PROG=	xvt525
 SRCS=	main.c x11.c pty.c keymap.c utf8.c soft.c font.c mcs51.c lk411.c vt525.c
-MAN=	vt525.1
+MAN=	xvt525.1
 
 .PATH:	${.CURDIR}/../../core
 

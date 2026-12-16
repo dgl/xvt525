@@ -1,6 +1,6 @@
 # For systems other than OpenBSD, which is served by Makefile.
 
-PROG=	vt525
+PROG=	xvt525
 CORE=	../../core
 OBJS=	main.o x11.o pty.o keymap.o utf8.o soft.o font.o mcs51.o lk411.o vt525.o compat.o
 

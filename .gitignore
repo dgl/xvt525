@@ -9,7 +9,7 @@ __pycache__/
 mame-build*.log
 run/
 .scratch/
-frontends/x11/vt525
+frontends/x11/xvt525
 frontends/x11/obj/
 frontends/x11/*.d
 regress/vtrun
