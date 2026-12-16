@@ -35,12 +35,16 @@ static GC	 gc;
 static XImage	*image;
 static Atom	 wm_protocols, wm_delete, net_wm_name, net_wm_icon_name;
 static Atom	 utf8_string, targets, text, clipboard, incr, paste_prop;
-static int	 scale;
+static int	 winw, winh;		/* the window */
+static int	 dstw, dsth, dstx, dsty;	/* the screen's picture in it */
+static int	*xsrc, *xwt, *ysrc, *ywt;
+static uint32_t	*hrow[2];		/* rows made as wide as the picture */
+static int	 hrow_y[2];
+static int	 mapped;
 static int	 rawkeys;
 static int	 rshift, gshift, bshift, rbits, gbits, bbits;
 static int	 direct;		/* pixels are 0x00rrggbb as they are */
 static uint32_t	*pix, *shown;		/* the screen now and as last drawn */
-static uint32_t	*scaled;
 static uint8_t	 keymap[256];
 static uint8_t	 down[256];
 static unsigned int generation;
@@ -75,6 +79,9 @@ static void	mask(unsigned long, int *, int *);
 static size_t	latin1_utf8(const char *, unsigned char *);
 static void	urgent(int);
 static uint32_t	field(uint32_t, int, int);
+static void	resize(int, int);
+static void	hints(int, int, int);
+static const uint32_t *widen(int);
 static void	put(int, int);
 static void	locate(const struct vt525 *, int, int, int *, int *);
 static int	sel_range(const struct vt525_screen *, int, int *, int *);
@@ -126,21 +133,19 @@ mask(unsigned long m, int *shift, int *bits)
 	}
 }
 
+/*
+ * Open the window, at scale times the size of the terminal's screen.
+ * With raw set keys are taken by position.
+ */
 void
-x_open(int s, int raw)
+x_open(int scale, int raw)
 {
 	XSetWindowAttributes attr;
-	XSizeHints *size;
 	XClassHint *class;
 	XWMHints *wm;
 	Visual *visual;
 	int screen, width, height;
-	union {
-		uint32_t	word;
-		uint8_t		byte[4];
-	} order = { 1 };
 
-	scale = s;
 	rawkeys = raw;
 	width = VT525_WIDTH * scale;
 	height = VT525_HEIGHT * scale;
@@ -161,25 +166,19 @@ x_open(int s, int raw)
 
 	pix = calloc(VT525_WIDTH * VT525_HEIGHT, sizeof(*pix));
 	shown = calloc(VT525_WIDTH * VT525_HEIGHT, sizeof(*shown));
-	scaled = calloc((size_t)width * height, sizeof(*scaled));
-	if (pix == NULL || shown == NULL || scaled == NULL)
+	if (pix == NULL || shown == NULL)
 		err(1, NULL);
-	image = XCreateImage(dpy, visual, DefaultDepth(dpy, screen), ZPixmap,
-	    0, (char *)scaled, width, height, 32, 0);
-	if (image == NULL || image->bits_per_pixel != 32)
-		errx(1, "display does not have 32 bit pixels");
-	image->byte_order = order.byte[0] ? LSBFirst : MSBFirst;
 
 	memset(&attr, 0, sizeof(attr));
 	attr.background_pixel = BlackPixel(dpy, screen);
 	attr.event_mask = KeyPressMask | KeyReleaseMask | ExposureMask |
 	    FocusChangeMask | StructureNotifyMask | ButtonPressMask |
 	    ButtonReleaseMask | Button1MotionMask;
-	attr.bit_gravity = NorthWestGravity;
 	win = XCreateWindow(dpy, RootWindow(dpy, screen), 0, 0, width, height,
-	    0, CopyFromParent, InputOutput, visual,
-	    CWBackPixel | CWEventMask | CWBitGravity, &attr);
+	    0, CopyFromParent, InputOutput, visual, CWBackPixel | CWEventMask,
+	    &attr);
 	gc = XCreateGC(dpy, win, 0, NULL);
+	resize(width, height);
 
 	wm_protocols = XInternAtom(dpy, "WM_PROTOCOLS", False);
 	wm_delete = XInternAtom(dpy, "WM_DELETE_WINDOW", False);
@@ -193,21 +192,22 @@ x_open(int s, int raw)
 	paste_prop = XInternAtom(dpy, "VT525_PASTE", False);
 	XSetWMProtocols(dpy, win, &wm_delete, 1);
 
-	if ((size = XAllocSizeHints()) == NULL ||
-	    (class = XAllocClassHint()) == NULL ||
+	if ((class = XAllocClassHint()) == NULL ||
 	    (wm = XAllocWMHints()) == NULL)
 		err(1, NULL);
-	size->flags = PMinSize | PMaxSize;
-	size->min_width = size->max_width = width;
-	size->min_height = size->max_height = height;
 	class->res_name = "xvt525";
 	class->res_class = "XVT525";
 	wm->flags = InputHint;
 	wm->input = True;
-	XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, size, wm, class);
-	XFree(size);
+	XSetWMProperties(dpy, win, NULL, NULL, NULL, 0, NULL, wm, class);
 	XFree(class);
 	XFree(wm);
+	/*
+	 * The window starts as one of a fixed size, the terminal's, which
+	 * has a window manager that arranges windows itself leave it be.
+	 * Once it is on the screen it may be made any size.
+	 */
+	hints(width, height, 1);
 	x_title("VT525", "VT525");
 
 	/* A held key then gives presses only, not releases in between. */
@@ -299,6 +299,108 @@ x_title(const char *title, const char *icon)
 	    PropModeReplace, utf8, n);
 }
 
+/* Tell the window manager what sizes the window may be. */
+static void
+hints(int width, int height, int fixed)
+{
+	XSizeHints *size;
+
+	if ((size = XAllocSizeHints()) == NULL)
+		err(1, NULL);
+	size->flags = PMinSize | PAspect;
+	size->min_width = fixed ? width : VT525_WIDTH;
+	size->min_height = fixed ? height : VT525_HEIGHT;
+	size->min_aspect.x = size->max_aspect.x = VT525_WIDTH;
+	size->min_aspect.y = size->max_aspect.y = VT525_HEIGHT;
+	if (fixed) {
+		size->flags |= PMaxSize;
+		size->max_width = width;
+		size->max_height = height;
+	}
+	XSetWMNormalHints(dpy, win, size);
+	XFree(size);
+}
+
+/*
+ * The window is w by h: work out where the terminal's screen goes in it,
+ * as large as fits with its shape kept, and which of its pixels each
+ * pixel of the window shows.  At other than a whole multiple of its size
+ * a pixel is a mixture of two each way, in proportion to how much of each
+ * it covers.
+ */
+static void
+resize(int w, int h)
+{
+	union {
+		uint32_t	word;
+		uint8_t		byte[4];
+	} order = { 1 };
+	uint32_t *data;
+	int i, first, last;
+
+	if (w < 1)
+		w = 1;
+	if (h < 1)
+		h = 1;
+	if (w > 16384)
+		w = 16384;
+	if (h > 16384)
+		h = 16384;
+	if (image != NULL && w == winw && h == winh)
+		return;
+	if (image != NULL)
+		XDestroyImage(image);		/* and its pixels */
+	winw = w;
+	winh = h;
+	if ((long)w * VT525_HEIGHT <= (long)h * VT525_WIDTH) {
+		dstw = w;
+		dsth = (long)w * VT525_HEIGHT / VT525_WIDTH;
+	} else {
+		dsth = h;
+		dstw = (long)h * VT525_WIDTH / VT525_HEIGHT;
+	}
+	if (dstw < 1)
+		dstw = 1;
+	if (dsth < 1)
+		dsth = 1;
+	dstx = (w - dstw) / 2;
+	dsty = (h - dsth) / 2;
+
+	data = calloc((size_t)w * h, sizeof(*data));
+	xsrc = reallocarray(xsrc, dstw, sizeof(*xsrc));
+	xwt = reallocarray(xwt, dstw, sizeof(*xwt));
+	ysrc = reallocarray(ysrc, dsth, sizeof(*ysrc));
+	ywt = reallocarray(ywt, dsth, sizeof(*ywt));
+	hrow[0] = reallocarray(hrow[0], dstw, sizeof(**hrow));
+	hrow[1] = reallocarray(hrow[1], dstw, sizeof(**hrow));
+	if (data == NULL || xsrc == NULL || xwt == NULL || ysrc == NULL ||
+	    ywt == NULL || hrow[0] == NULL || hrow[1] == NULL)
+		err(1, NULL);
+	image = XCreateImage(dpy, DefaultVisual(dpy, DefaultScreen(dpy)),
+	    DefaultDepth(dpy, DefaultScreen(dpy)), ZPixmap, 0, (char *)data,
+	    w, h, 32, 0);
+	if (image == NULL || image->bits_per_pixel != 32)
+		errx(1, "display does not have 32 bit pixels");
+	image->byte_order = order.byte[0] ? LSBFirst : MSBFirst;
+
+	/* pixel i of the picture covers i * W / dstw to (i + 1) * W / dstw */
+	for (i = 0; i < dstw; i++) {
+		first = (long)i * VT525_WIDTH / dstw;
+		last = ((long)(i + 1) * VT525_WIDTH - 1) / dstw;
+		xsrc[i] = first;
+		xwt[i] = last == first ? 256 : (int)(((long)(first + 1) *
+		    dstw - (long)i * VT525_WIDTH) * 256 / VT525_WIDTH);
+	}
+	for (i = 0; i < dsth; i++) {
+		first = (long)i * VT525_HEIGHT / dsth;
+		last = ((long)(i + 1) * VT525_HEIGHT - 1) / dsth;
+		ysrc[i] = first;
+		ywt[i] = last == first ? 256 : (int)(((long)(first + 1) *
+		    dsth - (long)i * VT525_HEIGHT) * 256 / VT525_HEIGHT);
+	}
+	drawn = 0;
+}
+
 /* An 8 bit colour value as one field of a pixel. */
 static uint32_t
 field(uint32_t v, int shift, int bits)
@@ -311,32 +413,71 @@ field(uint32_t v, int shift, int bits)
 	return v << shift;
 }
 
+/* a * w + b * (256 - w), for each colour of 0x00rrggbb */
+#define MIX(a, b, w)							\
+	((((((a) & 0xff00ff) * (w) + ((b) & 0xff00ff) * (256 - (w))) >> 8) & \
+	0xff00ff) | (((((a) & 0x00ff00) * (w) + ((b) & 0x00ff00) *	\
+	(256 - (w))) >> 8) & 0x00ff00))
+
+/* Row y of the screen at the width of the picture. */
+static const uint32_t *
+widen(int y)
+{
+	const uint32_t *src;
+	uint32_t *dst;
+	int x, w;
+
+	if (y >= VT525_HEIGHT)
+		y = VT525_HEIGHT - 1;
+	dst = hrow[y & 1];
+	if (hrow_y[y & 1] == y)
+		return dst;
+	hrow_y[y & 1] = y;
+	src = &pix[y * VT525_WIDTH];
+	for (x = 0; x < dstw; x++) {
+		w = xwt[x];
+		if (w == 256 || xsrc[x] + 1 >= VT525_WIDTH)
+			dst[x] = src[xsrc[x]];
+		else
+			dst[x] = MIX(src[xsrc[x]], src[xsrc[x] + 1], w);
+	}
+	return dst;
+}
+
 /* Send rows y0 to y1 of the screen to the window. */
 static void
 put(int y0, int y1)
 {
-	const uint32_t *src;
+	const uint32_t *a, *b;
 	uint32_t *dst, v;
-	int x, y, i, width = VT525_WIDTH * scale;
+	int x, y, w, first, last;
 
-	for (y = y0; y <= y1; y++) {
-		src = &pix[y * VT525_WIDTH];
-		dst = &scaled[(size_t)y * scale * width];
-		for (x = 0; x < VT525_WIDTH; x++) {
-			v = src[x];
+	/* the rows of the picture that have any of those rows in them */
+	first = (long)y0 * dsth / VT525_HEIGHT - 1;
+	last = ((long)(y1 + 1) * dsth + VT525_HEIGHT - 1) / VT525_HEIGHT;
+	if (first < 0)
+		first = 0;
+	if (last >= dsth)
+		last = dsth - 1;
+	hrow_y[0] = hrow_y[1] = -1;
+
+	for (y = first; y <= last; y++) {
+		dst = (uint32_t *)(void *)image->data +
+		    (size_t)(dsty + y) * winw + dstx;
+		w = ywt[y];
+		a = widen(ysrc[y]);
+		b = w == 256 ? a : widen(ysrc[y] + 1);
+		for (x = 0; x < dstw; x++) {
+			v = w == 256 ? a[x] : MIX(a[x], b[x], w);
 			if (!direct)
 				v = field(v >> 16, rshift, rbits) |
 				    field(v >> 8, gshift, gbits) |
 				    field(v, bshift, bbits);
-			for (i = 0; i < scale; i++)
-				*dst++ = v;
+			dst[x] = v;
 		}
-		for (i = 1; i < scale; i++)
-			memcpy(dst + (size_t)(i - 1) * width, dst - width,
-			    width * sizeof(*dst));
 	}
-	XPutImage(dpy, win, gc, image, 0, y0 * scale, 0, y0 * scale, width,
-	    (y1 - y0 + 1) * scale);
+	XPutImage(dpy, win, gc, image, 0, dsty + first, 0, dsty + first,
+	    winw, last - first + 1);
 }
 
 /* Bring the window up to date with the terminal's screen. */
@@ -381,8 +522,8 @@ locate(const struct vt525 *vt, int x, int y, int *line, int *col)
 	int l;
 
 	vt525_screen(vt, &s);
-	x = x / scale - 1;
-	y /= scale;
+	x = (long)(x - dstx) * VT525_WIDTH / dstw - 1;
+	y = (long)(y - dsty) * VT525_HEIGHT / dsth;
 	*col = x < 0 ? 0 : x / s.cellwidth;
 	if (*col >= s.columns)
 		*col = s.columns - 1;
@@ -814,16 +955,22 @@ x_events(struct vt525 *vt)
 			}
 			break;
 		case Expose:
-			if (!drawn)
-				break;
-			y0 = e.xexpose.y / scale;
-			y1 = (e.xexpose.y + e.xexpose.height - 1) / scale;
-			if (y0 < 0)
-				y0 = 0;
-			if (y1 >= VT525_HEIGHT)
-				y1 = VT525_HEIGHT - 1;
-			if (y0 <= y1)
-				put(y0, y1);
+			if (drawn && e.xexpose.count == 0)
+				put(0, VT525_HEIGHT - 1);
+			break;
+		case MapNotify:
+			if (!mapped) {
+				mapped = 1;
+				hints(0, 0, 0);
+			}
+			break;
+		case ConfigureNotify:
+			if (e.xconfigure.width != winw ||
+			    e.xconfigure.height != winh) {
+				resize(e.xconfigure.width,
+				    e.xconfigure.height);
+				XClearWindow(dpy, win);
+			}
 			break;
 		case MappingNotify:
 			if (e.xmapping.request == MappingKeyboard) {

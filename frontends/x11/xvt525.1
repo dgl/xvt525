@@ -58,9 +58,9 @@ The firmware: an image of the terminal's 512 kilobyte ROM, DEC part number
 The default is
 .Pa ~/.vt525/vt525.rom .
 .It Fl s Ar scale
-Draw each of the terminal's 802 by 480 pixels as a square of
+Make the window, to begin with,
 .Ar scale
-pixels, from 1 to 8.
+times the 802 by 480 pixels of the terminal's screen, from 1 to 8.
 The default is 1.
 .It Fl t Ar term
 The value given to
@@ -143,6 +143,14 @@ they show.
 Blanks at the ends of lines are left out, and a line filled to its last
 column is joined to the next.
 The selection is shown until the text under it changes.
+.Pp
+The window may be made any size, and its window manager may make it fill
+the screen.
+The terminal's screen is drawn as large as fits with its shape kept, each
+pixel of the window a mixture of the pixels of the screen it covers.
+The window asks at first to be of one size only, so that a window manager
+that arranges windows by itself leaves it as it is, and allows others
+once it is shown.
 .Pp
 The second mouse button pastes the primary selection.
 Holding Control and Shift, C copies the selection to the clipboard and V
@@ -235,9 +243,8 @@ No more than 96 cells of such characters that differ can be on the screen
 at once, and they are not replaced if the terminal's settings are recalled
 or reset in Set-Up.
 .Pp
-The window cannot be resized other than with
-.Fl s ,
-and its pixels are square where the terminal's were taller than wide.
+The pixels of the window are square where the terminal's were taller than
+wide.
 .Pp
 On
 .Ox
