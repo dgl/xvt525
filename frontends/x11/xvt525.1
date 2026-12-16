@@ -21,6 +21,7 @@
 .Sh SYNOPSIS
 .Nm xvt525
 .Op Fl AFkUu
+.Op Fl m Ar sessions
 .Op Fl n Ar nvram
 .Op Fl r Ar rom
 .Op Fl s Ar scale
@@ -52,6 +53,10 @@ Do not take the shapes of characters from fonts; see
 Take each key to be the key of the terminal's keyboard that is in the same
 place, whatever X has been told that it is; see
 .Sx THE KEYBOARD .
+.It Fl m Ar sessions
+Run the command that many times, 2 to 4, each on a session of the
+terminal's; see
+.Sx SESSIONS .
 .It Fl n Ar nvram
 The file the terminal's saved settings are kept in.
 It is created if it does not exist.
@@ -128,6 +133,37 @@ ask for a pause with XOFF.
 Before the command starts the terminal is sent the sequence that turns on
 wrapping at the right margin, which the terminal has off by default and
 programs expect to be on.
+.Sh SESSIONS
+A VT525 has up to four sessions, each with its own screen and settings,
+and F4 goes from one to the next.
+With
+.Fl m
+.Nm
+is the terminal server that carries several of them over the one line to
+Comm1, by the protocol DEC called TD/SMP: the command is started once for
+each, on a pseudo-terminal of its own, with
+.Ev VT525_SESSION
+in its environment set to the number of its session.
+.Pp
+The terminal takes part only when two or more sessions are given to Comm1
+in the Port select screen of the Communication menu in Set-Up, and it is
+asked every two seconds whether it will.
+Until it does, the first command alone has the terminal, as without
+.Fl m .
+Sessions 3 and 4 exist only if the terminal has been given fewer pages a
+session, in the Session menu.
+.Nm
+then exits when all of the commands have.
+.Pp
+The terminal lets a session send it some 2500 characters a second at
+best, whatever the speed of the line, so with
+.Fl m
+the pseudo-terminals are told a speed of no more than 19200, for programs
+that pad what they send by the speed.
+.Pp
+Characters are not taken from fonts when
+.Fl m
+is given, as the terminal's one soft font cannot be shared out.
 .Sh COLOUR
 The
 .Xr terminfo 5
@@ -222,6 +258,16 @@ choose
 from the Session menu the first time;
 .Dq Save settings
 alone is not enough then.
+.Sh ENVIRONMENT
+.Bl -tag -width VT525_SESSION
+.It Ev TERM
+Set for the command; see
+.Fl t .
+.It Ev VT525_SESSION
+Set for the command to the number of the session it is on, 1 unless
+.Fl m
+is given.
+.El
 .Sh FILES
 .Bl -tag -width "~/.vt525/vt525.rom" -compact
 .It Pa ~/.vt525/vt525.rom
@@ -272,6 +318,6 @@ restricts itself with
 .Xr pledge 2
 to
 .Dq stdio tty
-once its files, the display and the pseudo-terminal are open; the process
+once its files, the display and the pseudo-terminals are open; the process
 that reads fonts has
 .Dq stdio rpath .

@@ -35,8 +35,10 @@
  * out are the speeds the terminal sends and receives at.
  */
 pid_t
-pty_spawn(int *master, char **argv, const char *term, int in, int out)
+pty_spawn(int *master, char **argv, const char *term, int session, int in,
+    int out)
 {
+	char number[2];
 	struct winsize ws;
 	struct passwd *pw;
 	const char *shell, *name;
@@ -53,6 +55,11 @@ pty_spawn(int *master, char **argv, const char *term, int in, int out)
 	case 0:
 		pty_speed(STDIN_FILENO, in, out);
 		if (setenv("TERM", term, 1) == -1)
+			err(1, "setenv");
+		/* which of the terminal's sessions it is on */
+		number[0] = '0' + session;
+		number[1] = '\0';
+		if (setenv("VT525_SESSION", number, 1) == -1)
 			err(1, "setenv");
 		unsetenv("COLUMNS");
 		unsetenv("LINES");

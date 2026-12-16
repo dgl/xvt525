@@ -31,9 +31,23 @@ void	 keymap_init(void *, uint8_t [256], int);
 
 /* main.c */
 void	 host_paste(const unsigned char *, size_t, int);
+void	 host_key(int, uint8_t);
+
+/* mux.c */
+#define MUX_MAX		4
+void	 mux_init(int);
+void	 mux_keep(int);
+int	 mux_enabled(void);
+int	 mux_paused(void);
+void	 mux_from_terminal(uint8_t);
+void	 mux_tick(int64_t);
+size_t	 mux_commands(uint8_t *, size_t);
+int	 mux_credits(int);
+size_t	 mux_data(int, const uint8_t *, size_t, uint8_t *);
+void	 mux_closed(int);
 
 /* pty.c */
-pid_t	 pty_spawn(int *, char **, const char *, int, int);
+pid_t	 pty_spawn(int *, char **, const char *, int, int, int);
 void	 pty_speed(int, int, int);
 
 /* utf8.c */

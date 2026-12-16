@@ -34,10 +34,12 @@
 #include <unistd.h>
 
 #include "extern.h"
-#include "nvdefault.h"
 #include "vt525.h"
 
+#include "nvdefault.h"
+
 #define SLICE		10		/* ms between looks at the world */
+#define MUXSPEED	19200		/* what sessions are told the line is */
 #define MAXSLICE	100		/* ms of terminal time made up at once */
 #define HURRY		600		/* ms it takes to load a shape */
 #define MAXHURRY	3000
@@ -48,30 +50,47 @@
 #define SETTLE		1500000		/* us from port running to listening */
 #define NVRAMDELAY	1000		/* ms from a change to writing it out */
 
+#define PENDSIZE	(UTF8_CHUNK * UTF8_EXPAND > 1024 ?		\
+			    UTF8_CHUNK * UTF8_EXPAND : 1024)
+#define MUXSHARE	128		/* characters a session sends in turn */
+
+/* One of the terminal's sessions, and the program that is on it. */
+struct session {
+	int		master;		/* its pseudo-terminal, -1 once gone */
+	pid_t		pid;
+	struct utf8	utf8;
+	/* from the program: as it came, and as the terminal is to have it */
+	uint8_t		raw[1024];
+	size_t		rawlen, rawpos;
+	uint8_t		pend[PENDSIZE];
+	size_t		pendlen, pendpos;
+	/* from the terminal, and what is pasted, to the program */
+	uint8_t		out[8192 + 65536];
+	size_t		outlen;
+};
+
 static uint8_t	rom[VT525_ROM_SIZE];
 
-/* From the program to the terminal: emptied before it is filled again. */
-static uint8_t	inbuf[UTF8_CHUNK * UTF8_EXPAND > 1024 ?
-		    UTF8_CHUNK * UTF8_EXPAND : 1024];
-static size_t	inlen, inpos;
+static struct session	sessions[MUX_MAX];
+static int		nsessions = 1;
+static int		turn;		/* whose turn it is on the line */
 
-/* From the terminal, and what is pasted, to the program. */
-static uint8_t	outbuf[8192 + 65536];
-static size_t	outlen;
-
-static struct utf8	utf8;
-static int		translate;
-static struct vt525	*terminal;
+/* On its way to the terminal: emptied before it is filled again. */
+static uint8_t		line[PENDSIZE * 2 + 16];
+static size_t		linelen, linepos;
+static const struct utf8 *linefast;	/* whose parts of it need not wait */
 static int		fastpos;
-static uint8_t		raw[1024];	/* from the program, as it came */
-static size_t		rawlen, rawpos;
+
+static int		translate;
+static int		authentic;
+static int		looking;	/* running the terminal on, to see */
+static struct vt525	*terminal;
 static int64_t		stalled = -1;	/* since when, waiting to go on */
 static int		hurry;		/* ms to run the terminal on */
-static int		master = -1;
-static int		authentic;	/* the terminal and no more */
 static volatile sig_atomic_t gotchild;
 
 static __dead void usage(void);
+static void	line_speed(const struct vt525 *, int *, int *);
 static void	sigchld(int);
 static void	load_rom(const char *);
 static int	open_nvram(const char *, uint8_t *);
@@ -79,15 +98,40 @@ static void	save_nvram(int, const uint8_t *);
 static char	*default_path(const char *);
 static int	rx(void *);
 static void	tx(void *, uint8_t);
-static int	pty_read(void);
-static int	pty_write(void);
+static void	gone(struct session *);
+static int	take(struct session *);
+static void	fill(void);
+static void	fill_plain(struct session *);
+static void	fill_mux(void);
+static void	drain(struct session *);
+static int	running(void);
 static int64_t	now_ms(void);
+
+/*
+ * The speed of the line, for programs that ask.  Sessions that share it
+ * get nothing like it: the terminal lets a session send it some 2500
+ * characters a second at best, whatever the speed, and a program that
+ * pads for a faster line than that keeps the terminal busy with padding
+ * for several times as long as it meant to.
+ */
+static void
+line_speed(const struct vt525 *vt, int *tx, int *rx)
+{
+	vt525_speed(vt, 0, tx, rx);
+	if (nsessions > 1) {
+		if (*tx > MUXSPEED)
+			*tx = MUXSPEED;
+		if (*rx > MUXSPEED)
+			*rx = MUXSPEED;
+	}
+}
 
 static __dead void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-AFkUu] [-n nvram] [-r rom] [-s scale] "
-	    "[-t term] [command [argument ...]]\n", getprogname());
+	fprintf(stderr, "usage: %s [-AFkUu] [-m sessions] [-n nvram] "
+	    "[-r rom] [-s scale] [-t term]\n\t[command [argument ...]]\n",
+	    getprogname());
 	exit(1);
 }
 
@@ -125,7 +169,10 @@ load_rom(const char *path)
 	close(fd);
 }
 
-/* Open the file the EEPROM is kept in, and load it if it has contents. */
+/*
+ * Open the file the EEPROM is kept in, and load it if it has contents.
+ * If it has none the terminal starts with its factory settings, or ours.
+ */
 static int
 open_nvram(const char *path, uint8_t *data)
 {
@@ -142,7 +189,6 @@ open_nvram(const char *path, uint8_t *data)
 	else {
 		if (n != 0)
 			warnx("%s: wrong size, ignored", path);
-		/* settings that suit a pseudo-terminal; see mknvram.py */
 		if (!authentic)
 			memcpy(data, nvdefault, sizeof(nvdefault));
 	}
@@ -174,29 +220,41 @@ default_path(const char *file)
 	return path;
 }
 
+/*
+ * The terminal asks for the next character on its line.  With VT525_RX_NOW
+ * it does not wait the time a character takes at the speed of the line.
+ */
 static int
 rx(void *arg)
 {
 	int i, b;
 
 	(void)arg;
-	if (inpos == inlen)
-		return -1;
-	b = inbuf[inpos];
+	if (linepos == linelen) {
+		/* not what is read while only looking ahead: it is undone */
+		if (looking)
+			return -1;
+		fill();
+		if (linepos == linelen)
+			return -1;
+	}
+	b = line[linepos];
 	/* shapes for the soft font do not wait for the line */
-	for (i = fastpos; i < utf8.nfast; i++) {
-		if (inpos >= utf8.fast[i].start + utf8.fast[i].len) {
+	for (i = fastpos; linefast != NULL && i < linefast->nfast; i++) {
+		if (linepos >= linefast->fast[i].start +
+		    linefast->fast[i].len) {
 			fastpos = i + 1;
 			continue;
 		}
-		if (inpos >= utf8.fast[i].start) {
+		if (linepos >= linefast->fast[i].start) {
 			b |= VT525_RX_NOW;
-			if (inpos == utf8.fast[i].start && hurry < MAXHURRY)
+			if (linepos == linefast->fast[i].start &&
+			    hurry < MAXHURRY)
 				hurry += HURRY;
 		}
 		break;
 	}
-	if (++inpos == inlen && translate)
+	if (++linepos == linelen && linefast != NULL)
 		soft_end();
 	return b;
 }
@@ -205,12 +263,24 @@ static void
 tx(void *arg, uint8_t b)
 {
 	(void)arg;
-	if (outlen + 2 > sizeof(outbuf))
+	if (nsessions > 1)
+		mux_from_terminal(b);
+	else
+		host_key(0, b);
+}
+
+/* A character from the terminal for the program on a session. */
+void
+host_key(int n, uint8_t b)
+{
+	struct session *s = &sessions[n];
+
+	if (s->master == -1 || s->outlen + 2 > sizeof(s->out))
 		return;
 	if (translate)
-		outlen += utf8_from_terminal(b, outbuf + outlen);
+		s->outlen += utf8_from_terminal(b, s->out + s->outlen);
 	else
-		outbuf[outlen++] = b;
+		s->out[s->outlen++] = b;
 }
 
 /*
@@ -221,11 +291,19 @@ tx(void *arg, uint8_t b)
 void
 host_paste(const unsigned char *data, size_t len, int isutf8)
 {
+	struct session *s = &sessions[0];
 	size_t i;
 	uint32_t cp;
-	int need;
+	int need, n;
 
-	for (i = 0; i < len && outlen + 4 <= sizeof(outbuf); i++) {
+	/* to the session that has the keyboard */
+	if (mux_enabled() && (n = vt525_session(terminal)) >= 1 &&
+	    n <= nsessions)
+		s = &sessions[n - 1];
+	if (s->master == -1)
+		return;
+
+	for (i = 0; i < len && s->outlen + 4 <= sizeof(s->out); i++) {
 		cp = data[i];
 		need = 0;
 		if (isutf8 && cp >= 0x80) {
@@ -252,93 +330,190 @@ host_paste(const unsigned char *data, size_t len, int isutf8)
 		    (cp >= 0x7f && cp < 0xa0) || cp > 0x10ffff)
 			continue;
 		if (!translate)
-			outbuf[outlen++] = cp < 0x100 ? cp : '?';
+			s->out[s->outlen++] = cp < 0x100 ? cp : '?';
 		else if (cp < 0x80)
-			outbuf[outlen++] = cp;
+			s->out[s->outlen++] = cp;
 		else if (cp < 0x800) {
-			outbuf[outlen++] = 0xc0 | (cp >> 6);
-			outbuf[outlen++] = 0x80 | (cp & 0x3f);
+			s->out[s->outlen++] = 0xc0 | (cp >> 6);
+			s->out[s->outlen++] = 0x80 | (cp & 0x3f);
 		} else if (cp < 0x10000) {
-			outbuf[outlen++] = 0xe0 | (cp >> 12);
-			outbuf[outlen++] = 0x80 | ((cp >> 6) & 0x3f);
-			outbuf[outlen++] = 0x80 | (cp & 0x3f);
+			s->out[s->outlen++] = 0xe0 | (cp >> 12);
+			s->out[s->outlen++] = 0x80 | ((cp >> 6) & 0x3f);
+			s->out[s->outlen++] = 0x80 | (cp & 0x3f);
 		} else {
-			outbuf[outlen++] = 0xf0 | (cp >> 18);
-			outbuf[outlen++] = 0x80 | ((cp >> 12) & 0x3f);
-			outbuf[outlen++] = 0x80 | ((cp >> 6) & 0x3f);
-			outbuf[outlen++] = 0x80 | (cp & 0x3f);
+			s->out[s->outlen++] = 0xf0 | (cp >> 18);
+			s->out[s->outlen++] = 0x80 | ((cp >> 12) & 0x3f);
+			s->out[s->outlen++] = 0x80 | ((cp >> 6) & 0x3f);
+			s->out[s->outlen++] = 0x80 | (cp & 0x3f);
 		}
 	}
 }
 
-/* Take more from the program, if all it sent before is used.  0 at the end. */
-static int
-pty_read(void)
+/* A session's program has ended, or closed its terminal. */
+static void
+gone(struct session *s)
 {
-	size_t used;
+	if (s->master == -1)
+		return;
+	close(s->master);
+	s->master = -1;
+	s->outlen = 0;
+	if (nsessions > 1)
+		mux_closed(s - sessions);
+}
+
+/* Take more from a session's program, if there is any.  0 if not. */
+static int
+take(struct session *s)
+{
 	ssize_t n;
 
-	if (inpos != inlen)
-		return 1;
+	if (s->master == -1)
+		return 0;
+	/*
+	 * A little at a time when it is to be translated, as which shapes
+	 * the soft font has room for depends on what is on the screen.
+	 */
+	if ((n = read(s->master, s->raw, translate ? UTF8_CHUNK :
+	    sizeof(s->raw))) == -1) {
+		if (errno != EAGAIN && errno != EINTR)
+			gone(s);	/* EIO: nothing has the other side open */
+		return 0;
+	}
+	if (n == 0) {
+		gone(s);
+		return 0;
+	}
+	s->rawpos = 0;
+	s->rawlen = n;
+	return 1;
+}
+
+/* The line is empty: find the next of what is to go to the terminal. */
+static void
+fill(void)
+{
+	linepos = linelen = 0;
+	linefast = NULL;
+	fastpos = 0;
+	if (nsessions > 1) {
+		/* commands go whole, between what the sessions send */
+		linelen = mux_commands(line, sizeof(line));
+		if (linelen > 0)
+			return;
+		if (mux_enabled()) {
+			fill_mux();
+			return;
+		}
+	}
+	fill_plain(&sessions[0]);
+}
+
+/* What one program has written, for a terminal that has it to itself. */
+static void
+fill_plain(struct session *s)
+{
+	size_t used;
+
 	if (stalled != -1) {
 		/* give up on it after a while */
 		if (!soft_ready() && now_ms() - stalled < MAXSTALL)
-			return 1;
-	} else if (rawpos == rawlen) {
-		/*
-		 * A little at a time when it is to be translated, as which
-		 * shapes the soft font has room for depends on what is on
-		 * the screen.
-		 */
-		if ((n = read(master, raw, translate ? UTF8_CHUNK :
-		    sizeof(raw))) == -1) {
-			if (errno == EAGAIN || errno == EINTR)
-				return 1;
-			return 0;	/* EIO: nothing has the other side open */
-		}
-		if (n == 0)
-			return 0;
-		rawpos = 0;
-		rawlen = n;
+			return;
+	} else if (s->rawpos == s->rawlen && !take(s))
+		return;
+	if (!translate) {
+		linelen = s->rawlen;
+		memcpy(line, s->raw, linelen);
+		s->rawpos = s->rawlen;
+		return;
 	}
-	inpos = 0;
-	fastpos = 0;
-	utf8.nfast = 0;
-	if (translate) {
-		soft_begin(terminal, stalled == -1);
-		inlen = utf8_to_terminal(&utf8, raw + rawpos, rawlen - rawpos,
-		    inbuf, &used);
-		rawpos += used;
-		/*
-		 * Short of all of it, a place in the soft font may come
-		 * free when the terminal has caught up: wait for that.
-		 */
-		stalled = utf8.held != 0 ? now_ms() : -1;
-		if (inlen == 0)
-			soft_end();
-	} else {
-		inlen = rawlen;
-		memcpy(inbuf, raw, inlen);
-		rawpos = rawlen;
-	}
-	return 1;
+	s->utf8.nfast = 0;
+	soft_begin(terminal, stalled == -1);
+	linelen = utf8_to_terminal(&s->utf8, s->raw + s->rawpos,
+	    s->rawlen - s->rawpos, line, &used);
+	s->rawpos += used;
+	/*
+	 * Short of all of it, a place in the soft font may come free when
+	 * the terminal has caught up: wait for that.
+	 */
+	stalled = s->utf8.held != 0 ? now_ms() : -1;
+	if (linelen == 0)
+		soft_end();
+	else
+		linefast = &s->utf8;
 }
 
-static int
-pty_write(void)
+/* A share of what the next session has, that the terminal has room for. */
+static void
+fill_mux(void)
+{
+	struct session *s;
+	size_t n, used;
+	int i, credits;
+
+	for (i = 0; i < nsessions; i++) {
+		turn = (turn + 1) % nsessions;
+		s = &sessions[turn];
+		if ((credits = mux_credits(turn)) <= 0)
+			continue;
+		if (s->pendpos == s->pendlen) {
+			if (!take(s))
+				continue;
+			s->pendpos = 0;
+			if (translate)
+				s->pendlen = utf8_to_terminal(&s->utf8,
+				    s->raw, s->rawlen, s->pend, &used);
+			else {
+				s->pendlen = s->rawlen;
+				memcpy(s->pend, s->raw, s->rawlen);
+			}
+			s->rawpos = s->rawlen;
+		}
+		n = s->pendlen - s->pendpos;
+		if (n > (size_t)credits)
+			n = credits;
+		if (n > MUXSHARE)
+			n = MUXSHARE;
+		if (n == 0)
+			continue;
+		linelen = mux_data(turn, s->pend + s->pendpos, n, line);
+		s->pendpos += n;
+		return;
+	}
+}
+
+/* Give a session's program what the terminal has sent it. */
+static void
+drain(struct session *s)
 {
 	ssize_t n;
 
-	while (outlen > 0) {
-		if ((n = write(master, outbuf, outlen)) == -1) {
-			if (errno == EAGAIN || errno == EINTR)
-				return 1;
-			return 0;
+	while (s->master != -1 && s->outlen > 0) {
+		if ((n = write(s->master, s->out, s->outlen)) == -1) {
+			if (errno != EAGAIN && errno != EINTR)
+				gone(s);
+			return;
 		}
-		memmove(outbuf, outbuf + n, outlen - n);
-		outlen -= n;
+		s->outlen -= n;
+		memmove(s->out, s->out + n, s->outlen);
 	}
-	return 1;
+}
+
+/*
+ * Whether to go on: until the program has ended, or with sessions being
+ * carried, until all of them have.
+ */
+static int
+running(void)
+{
+	int i;
+
+	if (!mux_enabled())
+		return sessions[0].master != -1;
+	for (i = 0; i < nsessions; i++)
+		if (sessions[i].master != -1)
+			return 1;
+	return 0;
 }
 
 static int64_t
@@ -355,20 +530,20 @@ int
 main(int argc, char *argv[])
 {
 	struct vt525_serial host = { rx, tx, NULL };
-	struct pollfd pfd[2];
-	struct vt525 *vt;
+	struct pollfd pfd[1 + MUX_MAX];
+	struct session *s;
+	struct vt525 *vt, *keep;
 	const char *errstr, *nvram = NULL, *rompath = NULL, *term = "vt525";
 	char title[80], icon[80], shown_title[80] = "", shown_icon[80] = "";
 	unsigned int bells;
 	int64_t last, now, elapsed, ahead = 0, dirty_at = -1;
 	int64_t lookahead = LOOKAHEAD;
-	int timeout;
-	struct vt525 *keep;
 	pid_t pid;
-	int ch, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
-	int status, txspeed, rxspeed, newtx, newrx;
+	int ch, i, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
+	int timeout, outs, status;
+	int txspeed = 0, rxspeed = 0, newtx, newrx;
 
-	while ((ch = getopt(argc, argv, "AFkn:r:s:t:Uu")) != -1) {
+	while ((ch = getopt(argc, argv, "AFkm:n:r:s:t:Uu")) != -1) {
 		switch (ch) {
 		case 'A':
 			authentic = 1;
@@ -378,6 +553,12 @@ main(int argc, char *argv[])
 			break;
 		case 'k':
 			rawkeys = 1;
+			break;
+		case 'm':
+			nsessions = strtonum(optarg, 2, MUX_MAX, &errstr);
+			if (errstr != NULL)
+				errx(1, "number of sessions is %s: %s",
+				    errstr, optarg);
 			break;
 		case 'n':
 			nvram = optarg;
@@ -411,10 +592,15 @@ main(int argc, char *argv[])
 		uflag = strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
 	}
 	translate = uflag;
-	if (translate && !noshapes) {
+	/*
+	 * The terminal has one soft font, and only the screen that is
+	 * showing says what of it is in use: it is not shared out among
+	 * sessions.
+	 */
+	if (translate && !noshapes && nsessions == 1) {
 		/* before there is anything open for it to inherit */
 		font_start();
-		utf8.soft = 1;
+		sessions[0].utf8.soft = 1;
 	}
 
 	if (rompath == NULL)
@@ -445,9 +631,14 @@ main(int argc, char *argv[])
 
 	if (signal(SIGCHLD, sigchld) == SIG_ERR)
 		err(1, "signal");
-	vt525_speed(vt, 0, &txspeed, &rxspeed);
-	pid = pty_spawn(&master, argc > 0 ? argv : NULL, term, txspeed,
-	    rxspeed);
+	line_speed(vt, &txspeed, &rxspeed);
+	for (i = 0; i < nsessions; i++)
+		sessions[i].pid = pty_spawn(&sessions[i].master,
+		    argc > 0 ? argv : NULL, term, i + 1, txspeed, rxspeed);
+	for (; i < MUX_MAX; i++)
+		sessions[i].master = -1;
+	if (nsessions > 1)
+		mux_init(nsessions);
 	vt525_serial(vt, 0, &host);
 
 	/*
@@ -455,9 +646,9 @@ main(int argc, char *argv[])
 	 * says of this terminal; the terminal's own default is that it does
 	 * not.  Turn it on (DECAWM) as an initialisation string would.
 	 */
-	if (!authentic) {
-		memcpy(inbuf, "\033[?7h", 5);
-		inlen = 5;
+	if (!authentic && nsessions == 1) {
+		memcpy(line, "\033[?7h", 5);
+		linelen = 5;
 	}
 
 	bells = vt525_bells(vt);	/* it rang at power on */
@@ -466,14 +657,13 @@ main(int argc, char *argv[])
 
 	/*
 	 * Everything is open; all that is left is reading and writing, and
-	 * telling the pseudo-terminal the speed of the line.
+	 * telling the pseudo-terminals the speed of the line.
 	 */
 	if (pledge("stdio tty", NULL) == -1)
 		err(1, "pledge");
 
 	pfd[0].fd = x_fd();
 	pfd[0].events = POLLIN;
-	pfd[1].fd = master;
 
 	last = now_ms();
 	for (;;) {
@@ -482,6 +672,12 @@ main(int argc, char *argv[])
 		last = now;
 		if (elapsed > MAXSLICE)
 			elapsed = MAXSLICE;
+
+		if (nsessions > 1)
+			mux_tick(now);
+		if (linepos == linelen)
+			fill();
+
 		/*
 		 * The terminal draws its whole screen again when given a
 		 * shape for its soft font.  That is our doing and not the
@@ -496,7 +692,9 @@ main(int argc, char *argv[])
 		if (elapsed > 0)
 			vt525_run(vt, elapsed * 1000);
 
-		if (!pty_write())
+		for (i = 0; i < nsessions; i++)
+			drain(&sessions[i]);
+		if (!running())
 			break;
 		x_draw(vt);
 
@@ -518,12 +716,14 @@ main(int argc, char *argv[])
 		}
 
 		/* Programs may ask their terminal what speed the line is. */
-		vt525_speed(vt, 0, &newtx, &newrx);
+		line_speed(vt, &newtx, &newrx);
 		if (newtx != txspeed || newrx != rxspeed) {
 			txspeed = newtx;
 			rxspeed = newrx;
-			if (master != -1)
-				pty_speed(master, txspeed, rxspeed);
+			for (i = 0; i < nsessions; i++)
+				if (sessions[i].master != -1)
+					pty_speed(sessions[i].master,
+					    txspeed, rxspeed);
 		}
 
 		if (vt525_nvram_dirty(vt))
@@ -532,6 +732,10 @@ main(int argc, char *argv[])
 			save_nvram(nvfd, vt525_nvram(vt));
 			dirty_at = -1;
 		}
+
+		outs = 0;
+		for (i = 0; i < nsessions; i++)
+			outs += sessions[i].outlen > 0;
 
 		/*
 		 * With nothing going to or from the terminal, run it on
@@ -543,27 +747,45 @@ main(int argc, char *argv[])
 		timeout = SLICE;
 		if (x_pending() || hurry > 0)
 			timeout = 0;
-		else if (inpos == inlen && rawpos == rawlen &&
-		    stalled == -1 && outlen == 0 && dirty_at == -1) {
+		else if (linepos == linelen && stalled == -1 && outs == 0 &&
+		    dirty_at == -1 && (nsessions == 1 || mux_enabled())) {
 			unsigned int gen = vt525_generation(vt);
 
 			vt525_copy(keep, vt);
-			while (ahead < lookahead && outlen == 0 &&
+			mux_keep(0);
+			looking = 1;
+			outs = 0;
+			while (ahead < lookahead && outs == 0 &&
 			    vt525_generation(vt) == gen &&
 			    vt525_bells(vt) == bells) {
 				vt525_run(vt, SLICE * 1000);
 				ahead += SLICE;
+				/* it may speak to us and not to a program */
+				outs = mux_commands(NULL, 0) > 0;
+				for (i = 0; i < nsessions; i++)
+					outs += sessions[i].outlen > 0;
 			}
+			looking = 0;
 		}
 		if (ahead > 0)
 			timeout = ahead;
 
-		pfd[1].events = 0;
-		if (inpos == inlen && rawpos == rawlen && stalled == -1)
-			pfd[1].events |= POLLIN;
-		if (outlen > 0 && ahead == 0)
-			pfd[1].events |= POLLOUT;
-		if (poll(pfd, 2, timeout) == -1 && errno != EINTR)
+		for (i = 0; i < nsessions; i++) {
+			s = &sessions[i];
+			pfd[1 + i].fd = s->master;	/* -1 is passed over */
+			pfd[1 + i].events = 0;
+			/*
+			 * what is read, there is room for at once; a
+			 * session that may send nothing is not read
+			 */
+			if (linepos == linelen && stalled == -1 &&
+			    s->pendpos == s->pendlen &&
+			    (mux_enabled() ? mux_credits(i) > 0 : i == 0))
+				pfd[1 + i].events |= POLLIN;
+			if (s->outlen > 0 && ahead == 0)
+				pfd[1 + i].events |= POLLOUT;
+		}
+		if (poll(pfd, 1 + nsessions, timeout) == -1 && errno != EINTR)
 			err(1, "poll");
 
 		if (ahead > 0) {
@@ -574,7 +796,9 @@ main(int argc, char *argv[])
 			 */
 			if (now_ms() - last < ahead) {
 				vt525_copy(vt, keep);
-				outlen = 0;
+				mux_keep(1);
+				for (i = 0; i < nsessions; i++)
+					sessions[i].outlen = 0;
 				lookahead = LOOKAHEAD;
 			} else {
 				last += ahead;
@@ -588,12 +812,12 @@ main(int argc, char *argv[])
 
 		if (!x_events(vt))
 			break;
-		if (!pty_read())
-			break;
 		if (gotchild) {
 			gotchild = 0;
-			if (waitpid(pid, &status, WNOHANG) == pid)
-				break;
+			while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+				for (i = 0; i < nsessions; i++)
+					if (sessions[i].pid == pid)
+						gone(&sessions[i]);
 		}
 	}
 
