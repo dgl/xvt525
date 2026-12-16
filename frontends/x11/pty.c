@@ -1,0 +1,84 @@
+/*
+ * Copyright (c) 2026 David Leadbeater
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/ioctl.h>
+
+#include <err.h>
+#include <fcntl.h>
+#include <paths.h>
+#include <pwd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
+#include <unistd.h>
+#include <util.h>
+
+#include "extern.h"
+
+/*
+ * Start a command, or the user's shell, on a new pseudo-terminal.  The
+ * terminal's side of it comes back in *master, set not to block.
+ */
+pid_t
+pty_spawn(int *master, char **argv, const char *term)
+{
+	struct winsize ws;
+	struct passwd *pw;
+	const char *shell, *name;
+	pid_t pid;
+	int flags;
+
+	memset(&ws, 0, sizeof(ws));
+	ws.ws_row = 24;
+	ws.ws_col = 80;
+
+	switch (pid = forkpty(master, NULL, NULL, &ws)) {
+	case -1:
+		err(1, "forkpty");
+	case 0:
+		if (setenv("TERM", term, 1) == -1)
+			err(1, "setenv");
+		unsetenv("COLUMNS");
+		unsetenv("LINES");
+		unsetenv("TERMCAP");
+		unsetenv("WINDOWID");
+		if (argv != NULL && argv[0] != NULL) {
+			execvp(argv[0], argv);
+			err(1, "%s", argv[0]);
+		}
+		shell = getenv("SHELL");
+		if (shell == NULL || *shell == '\0') {
+			pw = getpwuid(getuid());
+			if (pw != NULL && pw->pw_shell != NULL &&
+			    *pw->pw_shell != '\0')
+				shell = pw->pw_shell;
+			else
+				shell = _PATH_BSHELL;
+		}
+		if ((name = strrchr(shell, '/')) != NULL)
+			name++;
+		else
+			name = shell;
+		execl(shell, name, (char *)NULL);
+		err(1, "%s", shell);
+	}
+
+	if ((flags = fcntl(*master, F_GETFL)) == -1 ||
+	    fcntl(*master, F_SETFL, flags | O_NONBLOCK) == -1)
+		err(1, "fcntl");
+	return pid;
+}

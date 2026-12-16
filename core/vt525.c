@@ -1,0 +1,1364 @@
+/*
+ * Copyright (c) 2026 David Leadbeater
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * DEC VT525 video terminal: an 80C32 running the terminal's own firmware,
+ * a gate array (video, three serial ports, keyboard port, block mover),
+ * a Bt481 RAMDAC and a 24C164 serial EEPROM.
+ *
+ * Nothing here is taken from DEC documentation of the hardware; it is what
+ * the V2.1 firmware was seen to need.  Guesses are marked XXX.
+ */
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lk411.h"
+#include "mcs51.h"
+#include "vt525.h"
+
+#include "glyphs.h"
+
+/*
+ * Time is counted in twelfths of a dot clock period (39.629 MHz), which
+ * makes a machine cycle, a scanline and the timer 0 input period integers.
+ */
+#define UNITS_PER_SEC	475548000ULL
+#define CYCLE		288			/* 24 dot clocks */
+#define LINE		(1045 * 12)
+#define FRAME		(520ULL * LINE)
+#define VBLANK_AT	(480ULL * LINE)
+#define T0_PERIOD	(LINE * 13 / 12)	/* XXX one per displayed line */
+#define USEC(n)		((n) * UNITS_PER_SEC / 1000000)
+#define NEVER		UINT64_MAX
+
+#define RAM_SIZE	0x200000
+#define LOW_RAM		0x20000
+#define FONT_RAM	0x10000
+#define LINE_TABLE	0x27e00
+
+#define ROWS		256
+#define COLS		256
+
+#define BLINK_FRAMES	72			/* 1 s in each state */
+
+/*
+ * Where the V2.1 firmware (ROM 23-011ED-00) keeps a few things in RAM,
+ * found by watching it.  Used only when the ROM is that one.
+ */
+#define FW_CRC		0x5410d3f3
+#define FW_ACTIVE	0x274dd		/* session that has the keyboard */
+#define FW_SESSION(n)	(LOW_RAM + (n) * 0x1800)
+#define FW_ICON		0x85c		/* in a session: length, text */
+#define FW_TITLE	0xd58
+#define FW_MAXTITLE	64
+
+/* Gate array registers, as offsets from 7f80. */
+#define REG_LINESEL	0x31
+#define REG_SOUND	0x33		/* bit 7 on; bit 6 bell, not keyclick */
+#define REG_CONTEXT	0x32
+#define REG_PAGE	0x36
+#define REG_MODE	0x38
+#define REG_SESSION	0x3b
+#define REG_PORT	0x3f
+#define REG_MOVER	0x40
+#define REG_MOVERCMD	0x49
+#define REG_REND	0x4d
+#define REG_SIZE	0x4e
+#define REG_COLOR	0x4f
+#define REG_MOVERDATA	0x56
+#define REG_KBDTX	0x78
+#define REG_KBDRX	0x7a
+#define REG_STATUS	0x7b
+
+#define STATUS_KBDRX	0x02
+#define STATUS_KBDERR	0x0c
+#define STATUS_VBLANK	0x10
+#define STATUS_KBDCLK	0x20
+#define STATUS_KBDTX	0x40
+
+enum {
+	UART_MODE, UART_SPEED, UART_COMMAND, UART_TXDATA, UART_CONTROL,
+	UART_INT, UART_THRESHOLD, UART_RINGBASE, UART_RINGMASK, UART_MODEM,
+	UART_STATUS, UART_MODEMCHANGE, UART_EXTRA, UART_NREGS
+};
+
+struct uart {
+	uint8_t			regs[UART_NREGS];
+	uint8_t			mode;		/* line format in effect */
+	uint8_t			speed;
+	uint16_t		wptr;
+	uint16_t		count;
+	uint8_t			rx_event;
+	uint8_t			level_event;
+	int			tx_busy;
+	uint8_t			tx_byte;
+	uint64_t		tx_done;
+	int			rx_byte;	/* on the line, or -1 */
+	uint64_t		rx_next;
+	struct vt525_serial	host;
+};
+
+enum kbd_state { KBD_IDLE, KBD_INHIBIT, KBD_HOST, KBD_DEVICE, KBD_DEVEND };
+
+#define KBD_BIT		USEC(100)
+
+struct eeprom {
+	uint8_t		data[VT525_NVRAM_SIZE];
+	int		dirty;
+	int		scl;
+	int		sda;		/* as driven by the CPU */
+	int		out;		/* as driven by the EEPROM */
+	enum { EE_IDLE, EE_RX, EE_ACK, EE_TX, EE_MACK } state;
+	enum { EE_DEVSEL, EE_ADDR, EE_DATA } phase;
+	int		nbits;
+	int		reading;
+	uint8_t		shift;
+	uint16_t	addr;
+};
+
+struct vt525 {
+	struct mcs51	 cpu;
+	const uint8_t	*rom;
+	int		 known;		/* the firmware is the one FW_* fit */
+	unsigned int	 bells;
+	uint8_t		*ram;
+	struct vt525_cell *cells;
+	uint64_t	 now;
+	uint64_t	 next;		/* earliest event */
+	uint64_t	 t0_next;
+	uint64_t	 vblank_next;
+	unsigned int	 frame;
+	unsigned int	 generation;
+
+	uint8_t		 p1;
+	uint8_t		 page;
+	uint8_t		 latch;		/* RAM read pipeline */
+	uint8_t		 regs[0x80];
+	uint8_t		 mover[8];
+	uint8_t		 mover_data;
+	int		 vblank_int;
+
+	struct uart	 uart[VT525_PORTS];
+	int8_t		 uart_decode[0x80];
+
+	struct lk411	 kbd;
+	enum kbd_state	 kbd_state;
+	uint8_t		 kbd_status;
+	uint8_t		 kbd_rx;
+	uint8_t		 kbd_byte;
+	uint64_t	 kbd_t0;	/* start of the frame in progress */
+	uint64_t	 kbd_next;
+	uint64_t	 kbd_bat;	/* end of the keyboard's self test */
+
+	struct eeprom	 ee;
+
+	uint8_t		 pal[256][3];
+	uint8_t		 pal_addr;
+	uint8_t		 pal_comp;
+	uint8_t		 pal_mask;
+	uint8_t		 pal_other[8];
+
+	void		(*trace)(void *, int, const struct mcs51 *);
+	void		*trace_arg;
+};
+
+static uint32_t	crc32(const uint8_t *, size_t);
+static uint8_t	xread(void *, uint16_t);
+static void	xwrite(void *, uint16_t, uint8_t);
+static uint8_t	pins(void *, int);
+static void	port(void *, int, uint8_t);
+static void	trace(void *, const struct mcs51 *);
+
+static uint32_t	low_address(const struct vt525 *, uint16_t);
+static uint8_t	ram_read(struct vt525 *, uint32_t);
+static void	ram_write(struct vt525 *, uint32_t, uint8_t);
+static uint8_t	io_read(struct vt525 *, uint8_t);
+static void	io_write(struct vt525 *, uint8_t, uint8_t);
+static void	mover_command(struct vt525 *, uint8_t);
+static void	cell_command(struct vt525 *, uint8_t);
+static void	update_int0(struct vt525 *);
+static void	update_int1(struct vt525 *);
+static void	events(struct vt525 *);
+static void	schedule(struct vt525 *);
+
+static uint64_t	uart_bit(uint8_t);
+static uint64_t	uart_char(const struct uart *, int);
+static uint8_t	uart_read(struct vt525 *, int, int);
+static void	uart_write(struct vt525 *, int, int, uint8_t);
+static void	uart_rx(struct vt525 *, int, uint8_t);
+static void	uart_events(struct vt525 *, int);
+
+static int	kbd_clock(const struct vt525 *);
+static void	kbd_write(struct vt525 *, uint8_t);
+static void	kbd_kick(struct vt525 *);
+static void	kbd_events(struct vt525 *);
+
+static void	ee_lines(struct eeprom *, int, int);
+static void	ee_byte(struct eeprom *);
+
+static void	dac_write(struct vt525 *, int, uint8_t);
+static uint8_t	dac_read(struct vt525 *, int);
+
+static const struct mcs51_bus bus = { xread, xwrite, pins, port, NULL };
+static const struct mcs51_bus bus_trace = { xread, xwrite, pins, port, trace };
+
+/* Comm1: 7feb-7ff5, 7fdb, 7fd9; Comm2: 7f90-7f9c; Comm3: 7fe0-7fea, 7fda, 7fd8 */
+static const uint8_t uart_regs[VT525_PORTS][UART_NREGS] = {
+	{ 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75,
+	    0x5b, 0x59 },
+	{ 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1a, 0x1b,
+	    0x1c, 0x17 },
+	{ 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a,
+	    0x5a, 0x58 }
+};
+
+struct vt525 *
+vt525_new(const uint8_t *rom, size_t len)
+{
+	struct vt525 *vt;
+	int p, r;
+
+	if (len != VT525_ROM_SIZE)
+		return NULL;
+	if ((vt = calloc(1, sizeof(*vt))) == NULL)
+		return NULL;
+	vt->ram = calloc(1, RAM_SIZE);
+	vt->cells = calloc(ROWS * COLS, sizeof(*vt->cells));
+	if (vt->ram == NULL || vt->cells == NULL) {
+		vt525_free(vt);
+		return NULL;
+	}
+	vt->rom = rom;
+	vt->known = crc32(rom, len) == FW_CRC;
+	vt->cpu.bus = &bus;
+	vt->cpu.arg = vt;
+	memset(vt->ee.data, 0xff, sizeof(vt->ee.data));
+
+	memset(vt->uart_decode, -1, sizeof(vt->uart_decode));
+	for (p = 0; p < VT525_PORTS; p++)
+		for (r = 0; r < UART_NREGS; r++)
+			vt->uart_decode[uart_regs[p][r]] = (p << 4) | r;
+
+	vt525_reset(vt);
+	return vt;
+}
+
+static uint32_t
+crc32(const uint8_t *p, size_t len)
+{
+	uint32_t crc = 0xffffffff;
+	int i;
+
+	while (len-- > 0) {
+		crc ^= *p++;
+		for (i = 0; i < 8; i++)
+			crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+	}
+	return ~crc;
+}
+
+void
+vt525_free(struct vt525 *vt)
+{
+	if (vt == NULL)
+		return;
+	free(vt->ram);
+	free(vt->cells);
+	free(vt);
+}
+
+/* Power-on reset.  RAM, display memory and the EEPROM keep their contents. */
+void
+vt525_reset(struct vt525 *vt)
+{
+	struct uart *u;
+	int p;
+
+	vt->now = 0;
+	vt->t0_next = T0_PERIOD;
+	vt->vblank_next = VBLANK_AT;
+	vt->frame = 0;
+	vt->generation++;
+
+	vt->page = 0;
+	vt->latch = 0;
+	memset(vt->regs, 0, sizeof(vt->regs));
+	vt->regs[REG_PORT] = 0x02;
+	memset(vt->mover, 0, sizeof(vt->mover));
+	vt->mover_data = 0;
+	vt->vblank_int = 0;
+
+	for (p = 0; p < VT525_PORTS; p++) {
+		u = &vt->uart[p];
+		memset(u->regs, 0, sizeof(u->regs));
+		u->mode = 0x21;
+		u->speed = 0x66;
+		u->wptr = u->count = 0;
+		u->rx_event = u->level_event = 0;
+		u->tx_busy = 0;
+		u->tx_done = NEVER;
+		u->rx_byte = -1;
+		u->rx_next = u->host.rx != NULL ? 0 : NEVER;
+	}
+
+	lk411_reset(&vt->kbd);
+	vt->kbd_state = KBD_IDLE;
+	vt->kbd_status = 0;
+	vt->kbd_rx = 0;
+	vt->kbd_t0 = 0;
+	vt->kbd_next = NEVER;
+	vt->kbd_bat = USEC(300000);
+
+	vt->ee.state = EE_IDLE;
+	vt->ee.scl = vt->ee.sda = vt->ee.out = 1;
+
+	vt->pal_mask = 0xff;
+
+	mcs51_reset(&vt->cpu);
+	schedule(vt);
+}
+
+/* Run the terminal for a number of microseconds. */
+void
+vt525_run(struct vt525 *vt, uint64_t usec)
+{
+	uint64_t end = vt->now + USEC(usec);
+
+	while (vt->now < end) {
+		vt->now += (uint64_t)mcs51_step(&vt->cpu) * CYCLE;
+		if (vt->now >= vt->next)
+			events(vt);
+	}
+}
+
+/* Microseconds since reset. */
+uint64_t
+vt525_time(const struct vt525 *vt)
+{
+	return vt->now / (UNITS_PER_SEC / 1000000);
+}
+
+void
+vt525_serial(struct vt525 *vt, int p, const struct vt525_serial *host)
+{
+	if (p < 0 || p >= VT525_PORTS)
+		return;
+	vt->uart[p].host = *host;
+	vt->uart[p].rx_next = host->rx != NULL ? vt->now : NEVER;
+	schedule(vt);
+}
+
+/* A key, by its LK411 scan code, went down or came up. */
+void
+vt525_key(struct vt525 *vt, uint8_t code, int down)
+{
+	lk411_key(&vt->kbd, code, down);
+	kbd_kick(vt);
+}
+
+/*
+ * Whether the firmware has a serial port running, which it has once its
+ * power-on tests are over.
+ */
+int
+vt525_online(const struct vt525 *vt)
+{
+	int p;
+
+	for (p = 0; p < VT525_PORTS; p++)
+		if (vt->uart[p].regs[UART_COMMAND] == 0x03 &&
+		    !(vt->uart[p].regs[UART_CONTROL] & 0x80))
+			return 1;
+	return 0;
+}
+
+/* The session that has the keyboard, 1 to 4, or 0 if that is not known. */
+int
+vt525_session(const struct vt525 *vt)
+{
+	int n;
+
+	if (!vt->known)
+		return 0;
+	n = vt->ram[FW_ACTIVE];
+	return n >= 1 && n <= 4 ? n : 0;
+}
+
+/*
+ * The window title or icon name a program gave the session that has the
+ * keyboard, in the terminal's character set.  Returns its length, 0 if
+ * there is none or it is not known where to look.
+ */
+size_t
+vt525_title(const struct vt525 *vt, int icon, char *buf, size_t size)
+{
+	const uint8_t *p;
+	size_t i, len;
+	int n;
+
+	if (size == 0)
+		return 0;
+	buf[0] = '\0';
+	if ((n = vt525_session(vt)) == 0)
+		return 0;
+	p = &vt->ram[FW_SESSION(n) + (icon ? FW_ICON : FW_TITLE)];
+	len = p[0];
+	if (len > FW_MAXTITLE)
+		return 0;
+	if (len > size - 1)
+		len = size - 1;
+	for (i = 0; i < len; i++) {
+		uint8_t c = p[1 + i];
+
+		/* nothing a window manager might act on */
+		if (c < 0x20 || (c >= 0x7f && c < 0xa0))
+			c = '?';
+		buf[i] = c;
+	}
+	buf[len] = '\0';
+	return len;
+}
+
+/* How many times the bell has rung; it also does at power on. */
+unsigned int
+vt525_bells(const struct vt525 *vt)
+{
+	return vt->bells;
+}
+
+/* Keyboard indicators, as last set by the terminal. */
+int
+vt525_leds(const struct vt525 *vt)
+{
+	return vt->kbd.leds;
+}
+
+uint8_t *
+vt525_nvram(struct vt525 *vt)
+{
+	return vt->ee.data;
+}
+
+/* Whether the EEPROM was written since the last call. */
+int
+vt525_nvram_dirty(struct vt525 *vt)
+{
+	int dirty = vt->ee.dirty;
+
+	vt->ee.dirty = 0;
+	return dirty;
+}
+
+void
+vt525_trace(struct vt525 *vt, void (*fn)(void *, int, const struct mcs51 *),
+    void *arg)
+{
+	vt->trace = fn;
+	vt->trace_arg = arg;
+	vt->cpu.bus = fn != NULL ? &bus_trace : &bus;
+}
+
+uint8_t
+vt525_peek(const struct vt525 *vt, uint32_t addr)
+{
+	return vt->ram[addr & (RAM_SIZE - 1)];
+}
+
+uint8_t
+vt525_iram(const struct vt525 *vt, uint8_t addr)
+{
+	return vt->cpu.iram[addr];
+}
+
+static void
+trace(void *arg, const struct mcs51 *c)
+{
+	struct vt525 *vt = arg;
+
+	vt->trace(vt->trace_arg, (vt->p1 >> 4) & 7, c);
+}
+
+/*
+ * Memory.  RAM is addressed linearly by the block mover.  The CPU sees
+ * linear 20000-27f7f at 0000-7f7f, except that 0000-0fff and 1000-17ff are
+ * 2K pages chosen by two registers (the data of the session and of the
+ * serial port being worked on), and at 8000-ffff the 32K page chosen by
+ * the page register.  The gate array is at 7f80-7fff.
+ */
+
+static uint32_t
+low_address(const struct vt525 *vt, uint16_t addr)
+{
+	uint32_t a = addr;
+
+	if (a < 0x1000)
+		a += vt->regs[REG_SESSION] << 11;
+	else if (a < 0x1800)
+		a += (vt->regs[REG_PORT] << 11) - 0x1000;
+	return LOW_RAM | (a & 0x7fff);
+}
+
+/*
+ * A RAM read returns the byte fetched by the previous read and starts the
+ * fetch for its own address.  Bit 7 of the page register maps the ROM
+ * cartridge into data space; none is fitted.
+ */
+static uint8_t
+ram_read(struct vt525 *vt, uint32_t addr)
+{
+	uint8_t v = vt->latch;
+
+	vt->latch = (vt->page & 0x80) ? 0xff : vt->ram[addr];
+	return v;
+}
+
+static void
+ram_write(struct vt525 *vt, uint32_t addr, uint8_t v)
+{
+	vt->ram[addr] = v;
+	if ((addr >= FONT_RAM && addr < LOW_RAM) ||
+	    (addr >= LINE_TABLE && addr < LINE_TABLE + 0x100))
+		vt->generation++;
+}
+
+static uint8_t
+xread(void *arg, uint16_t addr)
+{
+	struct vt525 *vt = arg;
+
+	if (addr >= 0x8000)
+		return ram_read(vt, ((vt->page & 0x3f) << 15) | (addr & 0x7fff));
+	if (addr >= 0x7f80)
+		return io_read(vt, addr & 0x7f);
+	return ram_read(vt, low_address(vt, addr));
+}
+
+static void
+xwrite(void *arg, uint16_t addr, uint8_t v)
+{
+	struct vt525 *vt = arg;
+
+	if (addr >= 0x8000) {
+		if (!(vt->page & 0x80))
+			ram_write(vt, ((vt->page & 0x3f) << 15) |
+			    (addr & 0x7fff), v);
+	} else if (addr >= 0x7f80)
+		io_write(vt, addr & 0x7f, v);
+	else
+		ram_write(vt, low_address(vt, addr), v);
+}
+
+/* P1.0 = gate array ready, P1.1 = EEPROM SCL, P1.2 = EEPROM SDA. */
+static uint8_t
+pins(void *arg, int n)
+{
+	struct vt525 *vt = arg;
+	uint8_t v;
+
+	if (n != 1)
+		return 0xff;
+	/* XXX gate array commands take no time, so it is always ready. */
+	v = 0xfb;
+	if (vt->ee.out)
+		v |= 0x04;
+	return v;
+}
+
+static void
+port(void *arg, int n, uint8_t v)
+{
+	struct vt525 *vt = arg;
+
+	if (n != 1)
+		return;
+	vt->p1 = v;
+	vt->cpu.code = vt->rom + ((size_t)((v >> 4) & 7) << 16);
+	ee_lines(&vt->ee, (v >> 1) & 1, (v >> 2) & 1);
+}
+
+static uint8_t
+io_read(struct vt525 *vt, uint8_t reg)
+{
+	int d;
+
+	if (reg >= 0x20 && reg < 0x28)
+		return dac_read(vt, reg & 7);
+	switch (reg) {
+	case REG_MOVERDATA:
+		return vt->mover_data;
+	case REG_KBDRX:
+		return vt->kbd_rx;
+	case REG_STATUS:
+		return vt->kbd_status | (vt->vblank_int ? STATUS_VBLANK : 0) |
+		    (kbd_clock(vt) ? STATUS_KBDCLK : 0);
+	}
+	if ((d = vt->uart_decode[reg]) >= 0)
+		return uart_read(vt, d >> 4, d & 0x0f);
+	return 0;
+}
+
+static void
+io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
+{
+	int d;
+
+	if (reg >= 0x20 && reg < 0x28) {
+		dac_write(vt, reg & 7, v);
+		return;
+	}
+	if (reg >= REG_MOVER && reg < REG_MOVER + 8) {
+		vt->mover[reg - REG_MOVER] = v;
+		return;
+	}
+	switch (reg) {
+	case REG_PAGE:
+		vt->page = v;
+		return;
+	case REG_MOVERCMD:
+		mover_command(vt, v);
+		return;
+	case REG_KBDTX:
+		kbd_write(vt, v);
+		return;
+	case REG_STATUS:
+		vt->kbd_status &= ~(v & (STATUS_KBDRX | STATUS_KBDERR));
+		if (v & STATUS_VBLANK)
+			vt->vblank_int = 0;
+		update_int0(vt);
+		return;
+	case REG_SOUND:
+		/* F0h for 120 ms is the bell, B0h for 19 ms a keyclick */
+		if ((v & 0xc0) == 0xc0 && !(vt->regs[reg] & 0x80))
+			vt->bells++;
+		break;
+	case REG_LINESEL:
+	case REG_MODE:
+		if (vt->regs[reg] != v)
+			vt->generation++;
+		break;
+	}
+	vt->regs[reg] = v;
+	if ((d = vt->uart_decode[reg]) >= 0)
+		uart_write(vt, d >> 4, d & 0x0f, v);
+}
+
+/*
+ * Block mover.  Source and destination are linear addresses packed 7, 8
+ * and 6 bits to a register; the count is negated.  13h counts the
+ * addresses up and 03h down.  The other commands work on display memory.
+ */
+static void
+mover_command(struct vt525 *vt, uint8_t cmd)
+{
+	const uint8_t *m = vt->mover;
+	uint32_t src, dst;
+	unsigned int count;
+	int step;
+
+	if (cmd != 0x13 && cmd != 0x03) {
+		cell_command(vt, cmd);
+		return;
+	}
+
+	src = (m[0] & 0x7f) | (m[1] << 7) | ((uint32_t)m[2] << 15);
+	dst = (m[3] & 0x7f) | (m[4] << 7) | ((uint32_t)m[5] << 15);
+	count = -(m[6] | (m[7] << 8)) & 0xffff;
+	step = (cmd & 0x10) ? 1 : -1;
+	for (; count != 0; count--, src += step, dst += step) {
+		vt->mover_data = vt->ram[src & (RAM_SIZE - 1)];
+		ram_write(vt, dst & (RAM_SIZE - 1), vt->mover_data);
+	}
+}
+
+/*
+ * Display memory is addressed by row (in units of two scanlines) and
+ * column.  There is one; the firmware repaints it to change session.
+ * 9ch writes a character, 9eh erases.
+ */
+static void
+cell_command(struct vt525 *vt, uint8_t cmd)
+{
+	const uint8_t *m = vt->mover;
+	struct vt525_cell *cell;
+	unsigned int col = m[3], count = -m[6] & 0xff;
+	int half = 0;
+
+	if (cmd != 0x9c && cmd != 0x9e)
+		return;
+	if (count == 0)
+		count = 0x100;
+	for (; count != 0 && col < COLS; count--, col++, half ^= 1) {
+		cell = &vt->cells[m[4] * COLS + col];
+		cell->ch = cmd == 0x9c ? m[0] : 0;
+		cell->attr = cmd == 0x9c ? m[1] : 0;
+		cell->rend = vt->regs[REG_REND];
+		cell->color = vt->regs[REG_COLOR];
+		cell->size = vt->regs[REG_SIZE];
+		cell->half = half;
+	}
+	vt->generation++;
+}
+
+/* INT0: keyboard byte received or vertical interrupt. */
+static void
+update_int0(struct vt525 *vt)
+{
+	mcs51_set_line(&vt->cpu, MCS51_INT0,
+	    vt->vblank_int || (vt->kbd_status & STATUS_KBDRX));
+}
+
+/* INT1: serial ports. */
+static void
+update_int1(struct vt525 *vt)
+{
+	int p, state = 0;
+
+	for (p = 0; p < VT525_PORTS; p++)
+		if (uart_read(vt, p, UART_INT) != 0)
+			state = 1;
+	mcs51_set_line(&vt->cpu, MCS51_INT1, state);
+}
+
+static void
+events(struct vt525 *vt)
+{
+	int p;
+
+	while (vt->now >= vt->t0_next) {
+		mcs51_t0_pulse(&vt->cpu);
+		vt->t0_next += T0_PERIOD;
+	}
+	while (vt->now >= vt->vblank_next) {
+		vt->vblank_int = 1;
+		update_int0(vt);
+		vt->vblank_next += FRAME;
+		if (++vt->frame % BLINK_FRAMES == 0)
+			vt->generation++;
+	}
+	if (vt->now >= vt->kbd_next || vt->now >= vt->kbd_bat)
+		kbd_events(vt);
+	for (p = 0; p < VT525_PORTS; p++)
+		if (vt->now >= vt->uart[p].tx_done ||
+		    vt->now >= vt->uart[p].rx_next)
+			uart_events(vt, p);
+	schedule(vt);
+}
+
+static void
+schedule(struct vt525 *vt)
+{
+	uint64_t next;
+	int p;
+
+	next = vt->t0_next;
+	if (vt->vblank_next < next)
+		next = vt->vblank_next;
+	if (vt->kbd_next < next)
+		next = vt->kbd_next;
+	if (vt->kbd_bat < next)
+		next = vt->kbd_bat;
+	for (p = 0; p < VT525_PORTS; p++) {
+		if (vt->uart[p].tx_done < next)
+			next = vt->uart[p].tx_done;
+		if (vt->uart[p].rx_next < next)
+			next = vt->uart[p].rx_next;
+	}
+	vt->next = next;
+}
+
+/*
+ * Serial ports.  The gate array puts received characters in a ring in low
+ * RAM, where the firmware reads them, acknowledging each one.
+ *
+ * The host is asked for a character only when the ring is nearly empty,
+ * so the firmware never has cause to send XOFF.
+ */
+
+static uint64_t
+uart_bit(uint8_t rate)
+{
+	static const int rates[16] = {
+		300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 76800,
+		115200, 9600, 9600, 9600, 9600, 9600
+	};
+
+	return UNITS_PER_SEC / rates[rate & 0x0f];
+}
+
+/* Time to send or receive one character. */
+static uint64_t
+uart_char(const struct uart *u, int rx)
+{
+	int bits;
+
+	/* mode bit 0 = 8 data bits, bit 4 = parity */
+	bits = 1 + ((u->mode & 0x01) ? 8 : 7) + ((u->mode & 0x10) ? 1 : 0) + 1;
+	return bits * uart_bit(rx ? u->speed >> 4 : u->speed);
+}
+
+static uint8_t
+uart_read(struct vt525 *vt, int p, int reg)
+{
+	const struct uart *u = &vt->uart[p];
+
+	switch (reg) {
+	case UART_INT:
+		/*
+		 * bit 1 = ring filled to the threshold, bit 2 = ring drained,
+		 * bit 3 = transmitter empty
+		 */
+		return (u->level_event | (u->tx_busy ? 0 : 0x08)) &
+		    u->regs[UART_INT];
+	case UART_STATUS:
+		/* bit 6 = ring not empty, bit 7 = character received */
+		return (u->count != 0 ? 0x40 : 0) | u->rx_event;
+	default:
+		return 0;
+	}
+}
+
+static void
+uart_write(struct vt525 *vt, int p, int reg, uint8_t v)
+{
+	struct uart *u = &vt->uart[p];
+
+	if (reg != UART_STATUS)
+		u->regs[reg] = v;
+
+	switch (reg) {
+	case UART_MODE:
+		u->mode = v;
+		break;
+	case UART_SPEED:
+		u->speed = v;
+		break;
+	case UART_COMMAND:
+		if (v != 0x03) {
+			u->wptr = u->count = 0;
+			u->rx_event = u->level_event = 0;
+		}
+		break;
+	case UART_TXDATA:
+		/* XXX in loopback the transmitter needs control bit 0 */
+		if ((u->regs[UART_CONTROL] & 0x80) &&
+		    !(u->regs[UART_CONTROL] & 0x01))
+			break;
+		u->tx_busy = 1;
+		u->tx_byte = v;
+		u->tx_done = vt->now + uart_char(u, 0);
+		schedule(vt);
+		break;
+	case UART_STATUS:
+		/* XXX the levels being in units of 16 is a guess */
+		if ((v & 0x08) && u->count != 0) {
+			u->count--;
+			if (u->count == u->regs[UART_EXTRA] * 16)
+				u->level_event |= 0x04;
+		}
+		u->rx_event &= ~v;
+		u->level_event &= ~v;
+		break;
+	}
+	update_int1(vt);
+}
+
+static void
+uart_rx(struct vt525 *vt, int p, uint8_t v)
+{
+	struct uart *u = &vt->uart[p];
+	unsigned int size;
+
+	if (u->regs[UART_COMMAND] != 0x03)
+		return;
+	if (!(u->mode & 0x01))
+		v &= 0x7f;
+	size = ((~u->regs[UART_RINGMASK] & 0xff) << 8) | 0xff;
+	u->wptr = (u->wptr + 1) & size;
+	vt->ram[LOW_RAM | (((u->regs[UART_RINGBASE] << 8) + u->wptr) & 0x7fff)]
+	    = v;
+	if (u->count <= size)
+		u->count++;
+	u->rx_event = 0x80;
+	if (u->regs[UART_THRESHOLD] != 0 &&
+	    u->count == u->regs[UART_THRESHOLD] * 16)
+		u->level_event |= 0x02;
+	update_int1(vt);
+}
+
+static void
+uart_events(struct vt525 *vt, int p)
+{
+	struct uart *u = &vt->uart[p];
+	int room;
+	int loopback = (u->regs[UART_CONTROL] & 0x80) != 0;
+
+	if (vt->now >= u->tx_done) {
+		u->tx_done = NEVER;
+		u->tx_busy = 0;
+		if (loopback)
+			uart_rx(vt, p, u->tx_byte);
+		else if (u->host.tx != NULL)
+			u->host.tx(u->host.arg,
+			    (u->mode & 0x01) ? u->tx_byte : u->tx_byte & 0x7f);
+		update_int1(vt);
+	}
+
+	if (vt->now >= u->rx_next) {
+		if (u->rx_byte >= 0) {
+			if (!loopback)
+				uart_rx(vt, p, u->rx_byte);
+			u->rx_byte = -1;
+		}
+		room = u->regs[UART_THRESHOLD] * 16;
+		if (room == 0 || room > 64)
+			room = 64;
+		if (u->host.rx == NULL)
+			u->rx_next = NEVER;
+		else {
+			if (!loopback && u->regs[UART_COMMAND] == 0x03 &&
+			    u->count + 1 < room)
+				u->rx_byte = u->host.rx(u->host.arg);
+			u->rx_next = vt->now + uart_char(u, 1);
+		}
+	}
+}
+
+/*
+ * Keyboard port.  Bytes are passed whole, but the clock line is modelled
+ * because the firmware counts its pulses: eleven a byte, low for the first
+ * half of each 100 us bit.  To send, the terminal holds the clock low for
+ * 150 us and the keyboard then clocks the byte in.
+ */
+
+static int
+kbd_clock(const struct vt525 *vt)
+{
+	uint64_t t;
+
+	switch (vt->kbd_state) {
+	case KBD_INHIBIT:
+		return 0;
+	case KBD_HOST:
+	case KBD_DEVICE:
+	case KBD_DEVEND:
+		t = vt->now - vt->kbd_t0;
+		return t % KBD_BIT >= KBD_BIT / 2;
+	default:
+		return 1;
+	}
+}
+
+static void
+kbd_write(struct vt525 *vt, uint8_t v)
+{
+	if (vt->kbd_state == KBD_DEVICE)
+		lk411_unget(&vt->kbd);
+	vt->kbd_status &= ~STATUS_KBDTX;
+	vt->kbd_byte = v;
+	vt->kbd_state = KBD_INHIBIT;
+	vt->kbd_next = vt->now + USEC(150);
+	schedule(vt);
+}
+
+/* The keyboard may have something to send. */
+static void
+kbd_kick(struct vt525 *vt)
+{
+	if (vt->kbd_state != KBD_IDLE || vt->kbd.head == vt->kbd.tail)
+		return;
+	if (vt->kbd_next == NEVER) {
+		vt->kbd_next = vt->kbd_t0 + USEC(50);
+		if (vt->kbd_next < vt->now)
+			vt->kbd_next = vt->now;
+		schedule(vt);
+	}
+}
+
+static void
+kbd_events(struct vt525 *vt)
+{
+	int b;
+
+	if (vt->now >= vt->kbd_bat) {
+		vt->kbd_bat = NEVER;
+		lk411_selftest(&vt->kbd);
+		kbd_kick(vt);
+	}
+	if (vt->now < vt->kbd_next)
+		return;
+
+	switch (vt->kbd_state) {
+	case KBD_IDLE:
+		vt->kbd_next = NEVER;
+		if ((b = lk411_get(&vt->kbd)) < 0)
+			break;
+		vt->kbd_byte = b;
+		vt->kbd_state = KBD_DEVICE;
+		vt->kbd_t0 = vt->now;
+		vt->kbd_next = vt->now + 10 * KBD_BIT;
+		break;
+	case KBD_INHIBIT:
+		vt->kbd_state = KBD_HOST;
+		vt->kbd_t0 = vt->now;
+		vt->kbd_next = vt->now + 11 * KBD_BIT;
+		break;
+	case KBD_HOST:
+		vt->kbd_status |= STATUS_KBDTX;
+		if (lk411_command(&vt->kbd, vt->kbd_byte))
+			vt->kbd_bat = vt->now + USEC(300000);
+		vt->kbd_state = KBD_IDLE;
+		vt->kbd_t0 = vt->now;
+		vt->kbd_next = NEVER;
+		kbd_kick(vt);
+		break;
+	case KBD_DEVICE:
+		vt->kbd_rx = vt->kbd_byte;
+		vt->kbd_status |= STATUS_KBDRX;
+		update_int0(vt);
+		vt->kbd_state = KBD_DEVEND;
+		vt->kbd_next = vt->kbd_t0 + 11 * KBD_BIT;
+		break;
+	case KBD_DEVEND:
+		vt->kbd_state = KBD_IDLE;
+		vt->kbd_t0 = vt->now;
+		vt->kbd_next = NEVER;
+		kbd_kick(vt);
+		break;
+	}
+}
+
+/*
+ * 24C164 serial EEPROM.  The device select byte is 1010 followed by the
+ * top three address bits and the direction.
+ */
+
+static void
+ee_lines(struct eeprom *ee, int scl, int sda)
+{
+	if (ee->scl && scl && ee->sda != sda) {
+		/* SDA changing while SCL is high: start or stop */
+		if (!sda) {
+			ee->state = EE_RX;
+			ee->phase = EE_DEVSEL;
+			ee->nbits = 0;
+		} else
+			ee->state = EE_IDLE;
+		ee->out = 1;
+	} else if (!ee->scl && scl) {
+		switch (ee->state) {
+		case EE_RX:
+			ee->shift = (ee->shift << 1) | (sda & ee->out);
+			ee->nbits++;
+			break;
+		case EE_MACK:
+			ee->reading = !sda;
+			break;
+		default:
+			break;
+		}
+	} else if (ee->scl && !scl) {
+		switch (ee->state) {
+		case EE_RX:
+			if (ee->nbits == 8)
+				ee_byte(ee);
+			break;
+		case EE_ACK:
+			ee->nbits = 0;
+			if (ee->reading) {
+				ee->shift = ee->data[ee->addr];
+				ee->addr = (ee->addr + 1) %
+				    VT525_NVRAM_SIZE;
+				ee->out = ee->shift >> 7;
+				ee->state = EE_TX;
+			} else {
+				ee->out = 1;
+				ee->state = EE_RX;
+			}
+			break;
+		case EE_TX:
+			if (++ee->nbits == 8) {
+				ee->out = 1;
+				ee->state = EE_MACK;
+			} else
+				ee->out = (ee->shift >> (7 - ee->nbits)) & 1;
+			break;
+		case EE_MACK:
+			if (ee->reading) {
+				ee->shift = ee->data[ee->addr];
+				ee->addr = (ee->addr + 1) %
+				    VT525_NVRAM_SIZE;
+				ee->out = ee->shift >> 7;
+				ee->nbits = 0;
+				ee->state = EE_TX;
+			} else
+				ee->state = EE_IDLE;
+			break;
+		default:
+			break;
+		}
+	}
+	ee->scl = scl;
+	ee->sda = sda;
+}
+
+/* A whole byte has arrived; acknowledge it or not. */
+static void
+ee_byte(struct eeprom *ee)
+{
+	uint8_t b = ee->shift;
+
+	ee->reading = 0;
+	switch (ee->phase) {
+	case EE_DEVSEL:
+		if ((b & 0xf0) != 0xa0) {
+			ee->state = EE_IDLE;
+			return;
+		}
+		if (b & 0x01) {
+			ee->addr = ((b & 0x0e) << 7) | (ee->addr & 0xff);
+			ee->reading = 1;
+		} else {
+			ee->addr = (b & 0x0e) << 7;
+			ee->phase = EE_ADDR;
+		}
+		break;
+	case EE_ADDR:
+		ee->addr = (ee->addr & 0x700) | b;
+		ee->phase = EE_DATA;
+		break;
+	case EE_DATA:
+		if (ee->data[ee->addr] != b) {
+			ee->data[ee->addr] = b;
+			ee->dirty = 1;
+		}
+		/* a write does not cross a 16 byte page */
+		ee->addr = (ee->addr & ~0x0f) | ((ee->addr + 1) & 0x0f);
+		break;
+	}
+	ee->out = 0;
+	ee->state = EE_ACK;
+}
+
+/* Bt481 RAMDAC: 256 entries of three 6-bit values. */
+
+static void
+dac_write(struct vt525 *vt, int reg, uint8_t v)
+{
+	switch (reg) {
+	case 0:
+	case 3:
+		vt->pal_addr = v;
+		vt->pal_comp = 0;
+		break;
+	case 1:
+		if (vt->pal[vt->pal_addr][vt->pal_comp] != (v & 0x3f)) {
+			vt->pal[vt->pal_addr][vt->pal_comp] = v & 0x3f;
+			vt->generation++;
+		}
+		if (++vt->pal_comp == 3) {
+			vt->pal_comp = 0;
+			vt->pal_addr++;
+		}
+		break;
+	case 2:
+		vt->pal_mask = v;
+		vt->generation++;
+		break;
+	default:
+		vt->pal_other[reg] = v;
+		break;
+	}
+}
+
+static uint8_t
+dac_read(struct vt525 *vt, int reg)
+{
+	uint8_t v;
+
+	switch (reg) {
+	case 0:
+	case 3:
+		return vt->pal_addr;
+	case 1:
+		v = vt->pal[vt->pal_addr][vt->pal_comp];
+		if (++vt->pal_comp == 3) {
+			vt->pal_comp = 0;
+			vt->pal_addr++;
+		}
+		return v;
+	case 2:
+		return vt->pal_mask;
+	default:
+		return vt->pal_other[reg];
+	}
+}
+
+/*
+ * Display.  A table in low RAM gives the row of display memory shown on
+ * each line of the screen and an attribute byte for the line; bit 1 of a
+ * register chooses between two copies of the table.  Fonts are in RAM.
+ */
+
+unsigned int
+vt525_generation(const struct vt525 *vt)
+{
+	return vt->generation;
+}
+
+void
+vt525_screen(const struct vt525 *vt, struct vt525_screen *s)
+{
+	const uint8_t *table;
+	int height, n;
+
+	table = &vt->ram[LINE_TABLE | ((vt->regs[REG_LINESEL] & 0x02) << 6)];
+	/* mode bits 0-3 = scanlines to a row - 1, bit 4 = 132 columns */
+	height = (vt->regs[REG_MODE] & 0x0f) + 1;
+	s->columns = (vt->regs[REG_MODE] & 0x10) ? 132 : 80;
+	s->cellwidth = (vt->regs[REG_MODE] & 0x10) ? 6 : 10;
+	for (n = 0; n < VT525_MAXLINES && (n + 1) * height <= VT525_HEIGHT;
+	    n++) {
+		s->lines[n].row = table[n];
+		s->lines[n].attr = table[0x40 + n];
+		s->lines[n].y = n * height;
+		s->lines[n].height = height;
+		if (s->lines[n].attr & 0x40) {
+			n++;
+			break;
+		}
+	}
+	s->nlines = n;
+}
+
+void
+vt525_cell(const struct vt525 *vt, int row, int col, struct vt525_cell *cell)
+{
+	*cell = vt->cells[(row & (ROWS - 1)) * COLS + (col & (COLS - 1))];
+}
+
+/* The Unicode character a cell shows, or U+FFFD if that is not known. */
+uint32_t
+vt525_unicode(const struct vt525_cell *cell)
+{
+	int font = cell->attr & 0x03;
+	uint32_t c = 0;
+
+	if (font < 3)
+		c = glyphs[font][cell->ch];
+	return c != 0 ? c : 0xfffd;
+}
+
+/* Draw the screen as VT525_WIDTH by VT525_HEIGHT pixels of 0x00rrggbb. */
+void
+vt525_render(const struct vt525 *vt, uint32_t *pix)
+{
+	struct vt525_screen s;
+	const struct vt525_cell *cell, *row;
+	const struct vt525_line *line;
+	uint32_t pen[256], fg, bg, frame, addr, *dest;
+	unsigned int bits, fgi, bgi, gcol, gr;
+	int blink, i, l, r, col, x, gx, across;
+
+	for (i = 0; i < 256; i++) {
+		const uint8_t *e = vt->pal[i & vt->pal_mask];
+
+		pen[i] = ((uint32_t)((e[0] << 2) | (e[0] >> 4)) << 16) |
+		    (((e[1] << 2) | (e[1] >> 4)) << 8) |
+		    ((e[2] << 2) | (e[2] >> 4));
+	}
+	blink = (vt->frame / BLINK_FRAMES) & 1;
+
+	vt525_screen(vt, &s);
+	memset(pix, 0, VT525_WIDTH * VT525_HEIGHT * sizeof(*pix));
+	for (l = 0; l < s.nlines; l++) {
+		line = &s.lines[l];
+		row = &vt->cells[line->row * COLS];
+		/* XXX the colour of the frame is a guess */
+		frame = (line->attr & VT525_LINE_SIDES) ? pen[7] : 0;
+		for (r = 0; r < line->height; r++) {
+			dest = &pix[(line->y + r) * VT525_WIDTH];
+			across = ((line->attr & VT525_LINE_BELOW) &&
+			    r == line->height - 1) ||
+			    ((line->attr & VT525_LINE_ABOVE) && r == 0);
+			*dest++ = frame;
+			for (col = 0; col < s.columns; col++) {
+				cell = &row[col];
+				/*
+				 * XXX blink shows as normal and dim in turn;
+				 * that it uses the dim colours is a guess
+				 */
+				fgi = cell->color >> 4;
+				bgi = cell->color & 0x0f;
+				if (cell->rend & VT525_REND_DIM) {
+					fgi |= 0x10;
+					bgi |= 0x10;
+				}
+				if (cell->rend & VT525_REND_REVERSE) {
+					i = fgi;
+					fgi = bgi;
+					bgi = i;
+				}
+				if ((cell->rend & VT525_REND_BLINK) && blink)
+					fgi |= 0x10;
+				fg = pen[fgi];
+				bg = pen[bgi];
+
+				gr = r;
+				if (cell->size & VT525_SIZE_DHEIGHT) {
+					if (cell->size & VT525_SIZE_BOTTOM)
+						gr += line->height;
+					gr /= 2;
+				}
+				/*
+				 * 128 bytes a scanline for the same 8
+				 * characters of 10 fonts: the left 8 pixels
+				 * of each, then two more bits each, packed
+				 * in nibbles.  The low bits of the cell's
+				 * attribute byte choose the font.
+				 */
+				gcol = cell->ch >> 5;
+				if (cell->attr & 0x03)
+					gcol += 8 + (cell->attr & 0x03) * 8;
+				addr = FONT_RAM +
+				    ((cell->ch >> 3) & 3) * 0x4000 +
+				    (cell->ch & 7) * 0x800 + gr * 0x80;
+				bits = vt->ram[addr + gcol] |
+				    (((vt->ram[addr + 0x50 + gcol / 2] >>
+				    ((gcol & 1) * 4)) & 3) << 8);
+				/* XXX position of the underline */
+				if ((cell->rend & VT525_REND_UNDERLINE) &&
+				    r == line->height - 2)
+					bits = 0x3ff;
+				else if (cell->size & VT525_SIZE_DWIDTH)
+					bits &= (1U << s.cellwidth) - 1;
+				if (across) {
+					bits = 0x3ff;
+					fg = pen[7];
+				}
+				for (x = 0; x < s.cellwidth; x++) {
+					gx = x;
+					if (cell->size & VT525_SIZE_DWIDTH)
+						gx = (x + cell->half *
+						    s.cellwidth) / 2;
+					*dest++ = (bits >> gx) & 1 ? fg : bg;
+				}
+			}
+			*dest = frame;
+		}
+	}
+}

@@ -1,0 +1,190 @@
+.\" Copyright (c) 2026 David Leadbeater
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 16 2026 $
+.Dt VT525 1
+.Os
+.Sh NAME
+.Nm vt525
+.Nd DEC VT525 video terminal for X
+.Sh SYNOPSIS
+.Nm vt525
+.Op Fl Uu
+.Op Fl n Ar nvram
+.Op Fl r Ar rom
+.Op Fl s Ar scale
+.Op Fl t Ar term
+.Op Ar command Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+is a DEC VT525 colour video terminal in an X window.
+It runs the terminal's own firmware on an emulation of its hardware, so
+what the terminal does with the characters sent to it is what a VT525 does.
+.Pp
+.Ar command ,
+or the user's shell if none is given, is run on a pseudo-terminal that is
+connected to the terminal's first serial port, Comm1.
+.Nm
+exits when the command does or when its window is closed.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl n Ar nvram
+The file the terminal's saved settings are kept in.
+It is created if it does not exist.
+The default is
+.Pa ~/.vt525/nvram .
+.It Fl r Ar rom
+The firmware: an image of the terminal's 512 kilobyte ROM, DEC part number
+23-011ED-00.
+The default is
+.Pa ~/.vt525/vt525.rom .
+.It Fl s Ar scale
+Draw each of the terminal's 802 by 480 pixels as a square of
+.Ar scale
+pixels, from 1 to 8.
+The default is 1.
+.It Fl t Ar term
+The value given to
+.Ev TERM
+in the environment of the command.
+The default is
+.Dq vt525 .
+.It Fl U
+Pass characters between the command and the terminal unchanged.
+The terminal's character set is ISO Latin-1.
+.It Fl u
+Translate between UTF-8 and the terminal's character sets.
+Line drawing characters are shown from the DEC Special Graphics set, and
+characters the terminal lacks as the nearest it has, or as
+.Sq \&? .
+This is the default if the locale's character encoding is UTF-8.
+.El
+.Sh THE TERMINAL
+The power-on self-test is run faster than a terminal would run it.
+After it the terminal runs at its own speed.
+.Pp
+The speed of the serial port is as set in the terminal's Set-Up and
+is kept to, but it need not match anything.
+Characters are held back while the terminal is busy, so it never has to
+ask for a pause with XOFF.
+.Pp
+Before the command starts the terminal is sent the sequence that turns on
+wrapping at the right margin, which the terminal has off by default and
+programs expect to be on.
+.Sh COLOUR
+The
+.Xr terminfo 5
+entry for vt525 that comes with ncurses is the same as that for vt520 and
+does not tell programs that the terminal has colour.
+The file
+.Pa vt525.terminfo
+beside the source of this program is an entry that does; install it with
+.Pp
+.Dl $ tic -x -o ~/.terminfo vt525.terminfo
+.Pp
+The terminal has eight colours, with bold text shown in a brighter form
+of its colour.
+.Sh THE WINDOW
+The window takes its title and icon name from those a program gives the
+terminal's session (the sequences OSC 21 and OSC 2L), which the terminal
+also shows in its own window frame.
+.Pp
+When the terminal rings its bell and the window does not have the keyboard,
+the window is marked as urgent for the window manager to show as it likes,
+until it next gets the keyboard.
+.Pp
+Text on the screen is selected with the first mouse button: press and move
+for characters, click twice for words and three times for whole lines.
+The selection becomes the X primary selection, as Unicode: line drawing
+and the terminal's other special characters are given as the characters
+they show.
+Blanks at the ends of lines are left out, and a line filled to its last
+column is joined to the next.
+The selection is shown until the text under it changes.
+.Pp
+The second mouse button pastes the primary selection.
+Holding Control and Shift, C copies the selection to the clipboard and V
+pastes the clipboard.
+Pasted text goes to the command as if typed, with control characters other
+than tab and the ends of lines removed.
+.Sh THE KEYBOARD
+The keyboard is a DEC LK411.
+Each key is the key in the same place on the X keyboard, whatever is
+printed on either, so the keyboard language chosen in Set-Up decides what
+the keys type.
+Keys that an LK411 does not have stand for these:
+.Pp
+.Bl -column "Insert, Home, Page Up" "Find, Insert Here, Remove" -compact
+.It Sy X keyboard Ta Sy LK411
+.It Escape Ta F11
+.It Backspace Ta Delete
+.It Caps Lock Ta Lock
+.It Print Screen Ta F13
+.It Scroll Lock Ta F14
+.It Pause Ta Help
+.It Menu Ta \&Do
+.It Insert, Home, Page Up Ta Find, Insert Here, Remove
+.It Delete, End, Page Down Ta Select, Prev, Next
+.It Num Lock, keypad / * \- Ta PF1, PF2, PF3, PF4
+.It keypad + Ta keypad \-
+.It left logo key Ta Compose Character
+.It right logo key, right Control Ta right Compose Character
+.El
+.Pp
+F3 enters Set-Up.
+To keep settings from one run to the next, choose
+.Dq Save settings for all
+from the Session menu;
+.Dq Save settings
+alone is not enough the first time.
+.Sh FILES
+.Bl -tag -width "~/.vt525/vt525.rom" -compact
+.It Pa ~/.vt525/vt525.rom
+default firmware image
+.It Pa ~/.vt525/nvram
+default saved settings
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh SEE ALSO
+.Xr xterm 1 ,
+.Xr pty 4 ,
+.Xr terminfo 5
+.Sh CAVEATS
+The firmware is not part of
+.Nm
+and is the property of its owner.
+.Pp
+The hardware emulated is what the firmware was seen to use; nothing was
+measured on a VT525.
+The bell makes no sound.
+The printer port, the second and third serial ports and the
+keyboard's indicators are not connected to anything.
+.Pp
+The window title and the session that pasted text is meant for are read
+from the firmware's memory, at places known for version 2.1 only.
+.Pp
+The window cannot be resized other than with
+.Fl s ,
+and its pixels are square where the terminal's were taller than wide.
+.Pp
+On
+.Ox
+.Nm
+restricts itself with
+.Xr pledge 2
+to
+.Dq stdio
+once its files, the display and the pseudo-terminal are open.

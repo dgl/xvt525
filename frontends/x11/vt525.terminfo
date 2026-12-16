@@ -1,0 +1,17 @@
+# The vt525 entry of ncurses is the vt520 one and says nothing of colour.
+# This adds what the VT525 firmware (V2.1) does, as seen by running it:
+#
+#   - SGR 30-37 and 40-47 set one of eight colours, 39 and 49 the defaults;
+#     90-97, 100-107 and 38/48 are not known to it
+#   - bold shows as the bright form of the colour, and reverse, underline
+#     and blink combine with colour
+#   - erased, inserted and scrolled-in cells get the default colours, not
+#     the current background (DECECM, mode ?117, stays reset): no bce
+#
+# Install for one user with: tic -x -o ~/.terminfo vt525.terminfo
+
+vt525|DEC VT525 with colour,
+	colors#8, pairs#64,
+	op=\E[39;49m,
+	setab=\E[4%p1%dm, setaf=\E[3%p1%dm,
+	use=vt520,
