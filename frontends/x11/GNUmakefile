@@ -16,7 +16,7 @@ vpath %.c $(CORE) compat
 $(PROG): $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(OBJS): compat/compat.h extern.h $(wildcard $(CORE)/*.h) utf8tab.h boxtab.h
+$(OBJS): compat/compat.h extern.h $(wildcard $(CORE)/*.h) utf8tab.h boxtab.h nvdefault.h
 
 clean:
 	rm -f $(PROG) $(OBJS)

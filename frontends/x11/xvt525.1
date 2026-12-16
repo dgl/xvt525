@@ -20,7 +20,7 @@
 .Nd DEC VT525 video terminal for X
 .Sh SYNOPSIS
 .Nm xvt525
-.Op Fl FkUu
+.Op Fl AFkUu
 .Op Fl n Ar nvram
 .Op Fl r Ar rom
 .Op Fl s Ar scale
@@ -40,6 +40,11 @@ exits when the command does or when its window is closed.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
+.It Fl A
+Be the terminal and nothing more.
+With no saved settings it starts with those of the factory, as slow as
+they are; the terminal is not told to wrap lines; and the mouse does
+nothing, so that there is no copying or pasting.
 .It Fl F
 Do not take the shapes of characters from fonts; see
 .Fl u .
@@ -104,6 +109,14 @@ This is the default if the locale's character encoding is UTF-8.
 .Sh THE TERMINAL
 The power-on self-test is run faster than a terminal would run it.
 After it the terminal runs at its own speed.
+.Pp
+When there are no saved settings the terminal starts with its factory
+settings changed in three ways: the speed of its ports is 115.2K, and in
+sessions 1 and 2 the transmit rate limit and the Fkey rate limit are None.
+With
+.Fl A
+it starts with the factory settings as they are: 9600 and 150 characters a
+second.
 .Pp
 The speed of the serial port is as set in the terminal's Set-Up.
 It need not match anything, and the pseudo-terminal is told what it is
@@ -201,10 +214,14 @@ are the Compose Character keys.
 .Pp
 F3 enters Set-Up.
 To keep settings from one run to the next, choose
+.Dq Save settings .
+With
+.Fl A
+choose
 .Dq Save settings for all
-from the Session menu;
+from the Session menu the first time;
 .Dq Save settings
-alone is not enough the first time.
+alone is not enough then.
 .Sh FILES
 .Bl -tag -width "~/.vt525/vt525.rom" -compact
 .It Pa ~/.vt525/vt525.rom

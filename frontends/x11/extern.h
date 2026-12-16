@@ -76,7 +76,7 @@ size_t	 soft_put(uint32_t, int, int *, uint8_t *, size_t *, int *);
 uint32_t soft_unicode(const struct vt525_cell *, int, int *);
 
 /* x11.c */
-void	 x_open(int, int);
+void	 x_open(int, int, int);
 int	 x_fd(void);
 int	 x_events(struct vt525 *);
 void	 x_draw(const struct vt525 *);

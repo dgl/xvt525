@@ -41,7 +41,7 @@ static int	*xsrc, *xwt, *ysrc, *ywt;
 static uint32_t	*hrow[2];		/* rows made as wide as the picture */
 static int	 hrow_y[2];
 static int	 mapped;
-static int	 rawkeys;
+static int	 rawkeys, authentic;
 static int	 rshift, gshift, bshift, rbits, gbits, bbits;
 static int	 direct;		/* pixels are 0x00rrggbb as they are */
 static uint32_t	*pix, *shown;		/* the screen now and as last drawn */
@@ -135,10 +135,11 @@ mask(unsigned long m, int *shift, int *bits)
 
 /*
  * Open the window, at scale times the size of the terminal's screen.
- * With raw set keys are taken by position.
+ * With raw set keys are taken by position; with plain, the window does
+ * nothing that a terminal's screen does not.
  */
 void
-x_open(int scale, int raw)
+x_open(int scale, int raw, int plain)
 {
 	XSetWindowAttributes attr;
 	XClassHint *class;
@@ -147,6 +148,7 @@ x_open(int scale, int raw)
 	int screen, width, height;
 
 	rawkeys = raw;
+	authentic = plain;
 	width = VT525_WIDTH * scale;
 	height = VT525_HEIGHT * scale;
 
@@ -786,6 +788,8 @@ button(struct vt525 *vt, XButtonEvent *e)
 {
 	int line, col;
 
+	if (authentic)
+		return;
 	locate(vt, e->x, e->y, &line, &col);
 	if (e->type == ButtonPress && e->button == Button1) {
 		if (sel.clicks > 0 && sel.clicks < 3 &&
@@ -829,7 +833,7 @@ key(struct vt525 *vt, XKeyEvent *e, int press)
 	 * Control, Shift and C or V copy to and paste from the clipboard;
 	 * the terminal sees the modifiers but not the letter.
 	 */
-	if (press && (e->state & (ControlMask | ShiftMask)) ==
+	if (press && !authentic && (e->state & (ControlMask | ShiftMask)) ==
 	    (ControlMask | ShiftMask)) {
 		if (keymap[kc] == 0x21) {
 			if (primary != NULL) {
@@ -930,7 +934,7 @@ x_events(struct vt525 *vt)
 			button(vt, &e.xbutton);
 			break;
 		case MotionNotify:
-			if (!sel.dragging)
+			if (!sel.dragging || authentic)
 				break;
 			locate(vt, e.xmotion.x, e.xmotion.y, &y0, &y1);
 			if (y0 == sel.line1 && y1 == sel.col1)

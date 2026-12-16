@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "extern.h"
+#include "nvdefault.h"
 #include "vt525.h"
 
 #define SLICE		10		/* ms between looks at the world */
@@ -67,6 +68,7 @@ static size_t		rawlen, rawpos;
 static int64_t		stalled = -1;	/* since when, waiting to go on */
 static int		hurry;		/* ms to run the terminal on */
 static int		master = -1;
+static int		authentic;	/* the terminal and no more */
 static volatile sig_atomic_t gotchild;
 
 static __dead void usage(void);
@@ -84,7 +86,7 @@ static int64_t	now_ms(void);
 static __dead void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-FkUu] [-n nvram] [-r rom] [-s scale] "
+	fprintf(stderr, "usage: %s [-AFkUu] [-n nvram] [-r rom] [-s scale] "
 	    "[-t term] [command [argument ...]]\n", getprogname());
 	exit(1);
 }
@@ -137,8 +139,13 @@ open_nvram(const char *path, uint8_t *data)
 		err(1, "%s", path);
 	if (n == (ssize_t)sizeof(buf))
 		memcpy(data, buf, sizeof(buf));
-	else if (n != 0)
-		warnx("%s: wrong size, ignored", path);
+	else {
+		if (n != 0)
+			warnx("%s: wrong size, ignored", path);
+		/* settings that suit a pseudo-terminal; see mknvram.py */
+		if (!authentic)
+			memcpy(data, nvdefault, sizeof(nvdefault));
+	}
 	return fd;
 }
 
@@ -361,8 +368,11 @@ main(int argc, char *argv[])
 	int ch, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
 	int status, txspeed, rxspeed, newtx, newrx;
 
-	while ((ch = getopt(argc, argv, "Fkn:r:s:t:Uu")) != -1) {
+	while ((ch = getopt(argc, argv, "AFkn:r:s:t:Uu")) != -1) {
 		switch (ch) {
+		case 'A':
+			authentic = 1;
+			break;
 		case 'F':
 			noshapes = 1;
 			break;
@@ -418,7 +428,7 @@ main(int argc, char *argv[])
 	terminal = vt;
 	nvfd = open_nvram(nvram, vt525_nvram(vt));
 
-	x_open(scale, rawkeys);
+	x_open(scale, rawkeys, authentic);
 
 	/*
 	 * The power-on tests take ten seconds of the terminal's time, and
@@ -445,8 +455,10 @@ main(int argc, char *argv[])
 	 * says of this terminal; the terminal's own default is that it does
 	 * not.  Turn it on (DECAWM) as an initialisation string would.
 	 */
-	memcpy(inbuf, "\033[?7h", 5);
-	inlen = 5;
+	if (!authentic) {
+		memcpy(inbuf, "\033[?7h", 5);
+		inlen = 5;
+	}
 
 	bells = vt525_bells(vt);	/* it rang at power on */
 	if ((keep = vt525_new(rom, VT525_ROM_SIZE)) == NULL)
