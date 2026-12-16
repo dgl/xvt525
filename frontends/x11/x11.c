@@ -220,6 +220,21 @@ x_open(int scale, int raw, int plain)
 	XFlush(dpy);
 }
 
+/*
+ * Whether a key is held down.  The terminal repeats a key by its own
+ * clock, which must then not run faster than the one the user goes by.
+ */
+int
+x_keydown(void)
+{
+	int kc;
+
+	for (kc = 0; kc < 256; kc++)
+		if (down[kc])
+			return 1;
+	return 0;
+}
+
 int
 x_fd(void)
 {

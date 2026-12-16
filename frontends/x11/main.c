@@ -83,6 +83,7 @@ static int		fastpos;
 
 static int		translate;
 static int		authentic;
+static int		fast;		/* nothing waits for the line */
 static int		looking;	/* running the terminal on, to see */
 static struct vt525	*terminal;
 static int64_t		stalled = -1;	/* since when, waiting to go on */
@@ -239,6 +240,8 @@ rx(void *arg)
 			return -1;
 	}
 	b = line[linepos];
+	if (fast)
+		b |= VT525_RX_NOW;
 	/* shapes for the soft font do not wait for the line */
 	for (i = fastpos; linefast != NULL && i < linefast->nfast; i++) {
 		if (linepos >= linefast->fast[i].start +
@@ -538,9 +541,10 @@ main(int argc, char *argv[])
 	unsigned int bells;
 	int64_t last, now, elapsed, ahead = 0, dirty_at = -1;
 	int64_t lookahead = LOOKAHEAD;
+	size_t before;
 	pid_t pid;
 	int ch, i, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
-	int timeout, outs, status;
+	int timeout, pending, stuck = 0, held, outs, status;
 	int txspeed = 0, rxspeed = 0, newtx, newrx;
 
 	while ((ch = getopt(argc, argv, "AFkm:n:r:s:t:Uu")) != -1) {
@@ -677,20 +681,40 @@ main(int argc, char *argv[])
 			mux_tick(now);
 		if (linepos == linelen)
 			fill();
+		pending = linepos != linelen;
 
 		/*
-		 * The terminal draws its whole screen again when given a
-		 * shape for its soft font.  That is our doing and not the
-		 * program's, so the time it takes is not waited for.
+		 * With the Fkey rate limit of Set-Up set to None, what
+		 * programs write is not held to the speed of the line or
+		 * of the terminal: while there is any, the terminal is
+		 * given it as fast as it takes it and is run as fast as
+		 * this machine can, unless it has stopped taking it.
+		 *
+		 * The terminal also draws its whole screen again when given
+		 * a shape for its soft font.  That is our doing and not the
+		 * program's, so the time it takes is not waited for either.
 		 */
-		if (stalled != -1 && hurry < MAXSLICE)
+		fast = !authentic && vt525_fkey_limit(vt, 1) == 0;
+		if (((fast && pending && !stuck) || stalled != -1) &&
+		    hurry < MAXSLICE)
 			hurry = MAXSLICE;
-		if (hurry > 0) {
+		before = linepos;
+		/*
+		 * Not with a key held down: the terminal repeats a key by
+		 * its own clock, and would for time that did not pass.
+		 */
+		held = x_keydown();
+		if (hurry > 0 && !held) {
 			elapsed += hurry < MAXSLICE ? hurry : MAXSLICE;
 			hurry -= hurry < MAXSLICE ? hurry : MAXSLICE;
 		}
-		if (elapsed > 0)
+		if (elapsed > 0) {
 			vt525_run(vt, elapsed * 1000);
+			if (pending)
+				stuck = linepos == before;
+		}
+		if (linepos == linelen)
+			stuck = 0;
 
 		for (i = 0; i < nsessions; i++)
 			drain(&sessions[i]);
@@ -745,7 +769,8 @@ main(int argc, char *argv[])
 		 * kept of it as it is now, in case we are woken sooner.
 		 */
 		timeout = SLICE;
-		if (x_pending() || hurry > 0)
+		if (x_pending() || (!held && (hurry > 0 || (fast &&
+		    linepos != linelen && !stuck))))
 			timeout = 0;
 		else if (linepos == linelen && stalled == -1 && outs == 0 &&
 		    dirty_at == -1 && (nsessions == 1 || mux_enabled())) {

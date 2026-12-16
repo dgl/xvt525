@@ -66,6 +66,7 @@
 #define FW_SESSION(n)	(LOW_RAM + (n) * 0x1800)
 #define FW_ICON		0x85c		/* in a session: length, text */
 #define FW_TITLE	0xd58
+#define FW_LIMITS	0x1502		/* bits 7-6 Fkey limit, 3 transmit */
 #define FW_MAXTITLE	64
 
 /* Gate array registers, as offsets from 7f80. */
@@ -553,6 +554,20 @@ vt525_session(const struct vt525 *vt)
 		return 0;
 	n = vt->ram[FW_ACTIVE];
 	return n >= 1 && n <= 4 ? n : 0;
+}
+
+/*
+ * A session's Fkey rate limit, of Set-Up's Communication menu, in
+ * characters a second: 0 if it is None, -1 if it is not known.
+ */
+int
+vt525_fkey_limit(const struct vt525 *vt, int n)
+{
+	static const int limits[4] = { 0, 150, 50, 30 };
+
+	if (!vt->known || n < 1 || n > 4)
+		return -1;
+	return limits[vt->ram[FW_SESSION(n) + FW_LIMITS] >> 6];
 }
 
 /*

@@ -109,6 +109,7 @@ int		 vt525_leds(const struct vt525 *);
 unsigned int	 vt525_bells(const struct vt525 *);
 int		 vt525_session(const struct vt525 *);
 size_t		 vt525_title(const struct vt525 *, int, char *, size_t);
+int		 vt525_fkey_limit(const struct vt525 *, int);
 void		 vt525_speed(const struct vt525 *, int, int *, int *);
 
 uint8_t		*vt525_nvram(struct vt525 *);

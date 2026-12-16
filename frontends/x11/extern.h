@@ -92,6 +92,7 @@ uint32_t soft_unicode(const struct vt525_cell *, int, int *);
 /* x11.c */
 void	 x_open(int, int, int);
 int	 x_fd(void);
+int	 x_keydown(void);
 int	 x_events(struct vt525 *);
 void	 x_draw(const struct vt525 *);
 void	 x_title(const char *, const char *);

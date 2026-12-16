@@ -44,8 +44,9 @@ The options are as follows:
 .It Fl A
 Be the terminal and nothing more.
 With no saved settings it starts with those of the factory, as slow as
-they are; the terminal is not told to wrap lines; and the mouse does
-nothing, so that there is no copying or pasting.
+they are; what programs write is always kept to the speed of the line; the
+terminal is not told to wrap lines; and the mouse does nothing, so that
+there is no copying or pasting.
 .It Fl F
 Do not take the shapes of characters from fonts; see
 .Fl u .
@@ -126,7 +127,17 @@ second.
 The speed of the serial port is as set in the terminal's Set-Up.
 It need not match anything, and the pseudo-terminal is told what it is
 for programs that ask.
-What programs write reaches the terminal at that speed.
+What programs write reaches the terminal at that speed if session 1's Fkey
+rate limit, in the Communication menu of Set-Up, is other than None, or if
+.Fl A
+is given.
+With the limit at None it reaches the terminal as fast as the terminal
+takes it, and while there is any the terminal itself is run as fast as
+this machine can run it.
+That is many times the speed of a VT525, and whatever the terminal times
+meanwhile, a blink or a smooth scroll, is that much quicker.
+While a key is held down the terminal is kept to its own speed, as it
+repeats keys by its own clock.
 Characters are held back while the terminal is busy, so it never has to
 ask for a pause with XOFF.
 .Pp
