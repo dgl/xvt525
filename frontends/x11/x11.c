@@ -36,6 +36,7 @@ static XImage	*image;
 static Atom	 wm_protocols, wm_delete, net_wm_name, net_wm_icon_name;
 static Atom	 utf8_string, targets, text, clipboard, incr, paste_prop;
 static int	 scale;
+static int	 rawkeys;
 static int	 rshift, gshift, bshift, rbits, gbits, bbits;
 static int	 direct;		/* pixels are 0x00rrggbb as they are */
 static uint32_t	*pix, *shown;		/* the screen now and as last drawn */
@@ -63,6 +64,8 @@ static struct {
 } sel;
 static char	*primary, *clip;	/* UTF-8 that other programs may ask for */
 
+#define LK_CTRL		0x11		/* keys of the LK411 */
+#define LK_3		0x26
 #define CLICKTIME	400		/* ms between clicks of a multiple click */
 #define PASTEMAX	65536
 
@@ -84,6 +87,7 @@ static void	sel_request(XSelectionRequestEvent *);
 static void	sel_notify(XSelectionEvent *);
 static void	button(struct vt525 *, XButtonEvent *);
 static void	key(struct vt525 *, XKeyEvent *, int);
+static void	escape(struct vt525 *, int);
 static void	release(struct vt525 *);
 
 /*
@@ -123,7 +127,7 @@ mask(unsigned long m, int *shift, int *bits)
 }
 
 void
-x_open(int s)
+x_open(int s, int raw)
 {
 	XSetWindowAttributes attr;
 	XSizeHints *size;
@@ -137,6 +141,7 @@ x_open(int s)
 	} order = { 1 };
 
 	scale = s;
+	rawkeys = raw;
 	width = VT525_WIDTH * scale;
 	height = VT525_HEIGHT * scale;
 
@@ -207,7 +212,7 @@ x_open(int s)
 
 	/* A held key then gives presses only, not releases in between. */
 	XkbSetDetectableAutoRepeat(dpy, True, NULL);
-	keymap_init(dpy, keymap);
+	keymap_init(dpy, keymap, rawkeys);
 
 	XMapWindow(dpy, win);
 	XFlush(dpy);
@@ -701,7 +706,39 @@ key(struct vt525 *vt, XKeyEvent *e, int press)
 		}
 	}
 	down[kc] = press;
+	if (keymap[kc] == KEY_ESCAPE) {
+		escape(vt, press);
+		return;
+	}
 	vt525_key(vt, keymap[kc], press);
+}
+
+/*
+ * The key marked Esc.  Where it is on a PC keyboard an LK411 has F11,
+ * which sends an escape sequence in all but the VT100 mode; the Escape
+ * character is typed on it as Ctrl and 3.  Do that.
+ */
+static void
+escape(struct vt525 *vt, int press)
+{
+	static int ours;
+	int kc, ctrl = 0;
+
+	for (kc = 0; kc < 256; kc++)
+		if (down[kc] && keymap[kc] == LK_CTRL)
+			ctrl = 1;
+	if (press) {
+		if (!ctrl) {
+			vt525_key(vt, LK_CTRL, 1);
+			ours = 1;
+		}
+		vt525_key(vt, LK_3, 1);
+	} else {
+		vt525_key(vt, LK_3, 0);
+		if (ours && !ctrl)
+			vt525_key(vt, LK_CTRL, 0);
+		ours = 0;
+	}
 }
 
 /* Let go of every key, as the window will not see them come up. */
@@ -711,10 +748,15 @@ release(struct vt525 *vt)
 	int kc;
 
 	for (kc = 0; kc < 256; kc++) {
-		if (down[kc]) {
+		if (!down[kc])
+			continue;
+		if (keymap[kc] == KEY_ESCAPE) {
+			escape(vt, 0);
 			down[kc] = 0;
-			vt525_key(vt, keymap[kc], 0);
+			continue;
 		}
+		down[kc] = 0;
+		vt525_key(vt, keymap[kc], 0);
 	}
 }
 
@@ -786,7 +828,7 @@ x_events(struct vt525 *vt)
 		case MappingNotify:
 			if (e.xmapping.request == MappingKeyboard) {
 				release(vt);
-				keymap_init(dpy, keymap);
+				keymap_init(dpy, keymap, rawkeys);
 			}
 			break;
 		case ClientMessage:

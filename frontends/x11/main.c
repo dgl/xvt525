@@ -84,7 +84,7 @@ static int64_t	now_ms(void);
 static __dead void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-FUu] [-n nvram] [-r rom] [-s scale] "
+	fprintf(stderr, "usage: %s [-FkUu] [-n nvram] [-r rom] [-s scale] "
 	    "[-t term] [command [argument ...]]\n", getprogname());
 	exit(1);
 }
@@ -358,12 +358,16 @@ main(int argc, char *argv[])
 	int timeout;
 	struct vt525 *keep;
 	pid_t pid;
-	int ch, noshapes = 0, nvfd, scale = 1, uflag = -1, status;
+	int ch, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
+	int status;
 
-	while ((ch = getopt(argc, argv, "Fn:r:s:t:Uu")) != -1) {
+	while ((ch = getopt(argc, argv, "Fkn:r:s:t:Uu")) != -1) {
 		switch (ch) {
 		case 'F':
 			noshapes = 1;
+			break;
+		case 'k':
+			rawkeys = 1;
 			break;
 		case 'n':
 			nvram = optarg;
@@ -414,7 +418,7 @@ main(int argc, char *argv[])
 	terminal = vt;
 	nvfd = open_nvram(nvram, vt525_nvram(vt));
 
-	x_open(scale);
+	x_open(scale, rawkeys);
 
 	/*
 	 * The power-on tests take ten seconds of the terminal's time, and

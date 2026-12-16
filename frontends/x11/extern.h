@@ -26,7 +26,8 @@ struct vt525;
 struct vt525_cell;
 
 /* keymap.c */
-void	 keymap_init(void *, uint8_t [256]);
+#define KEY_ESCAPE	0xff	/* not a key of the terminal's: Escape */
+void	 keymap_init(void *, uint8_t [256], int);
 
 /* main.c */
 void	 host_paste(const unsigned char *, size_t, int);
@@ -74,7 +75,7 @@ size_t	 soft_put(uint32_t, int, int *, uint8_t *, size_t *, int *);
 uint32_t soft_unicode(const struct vt525_cell *, int, int *);
 
 /* x11.c */
-void	 x_open(int);
+void	 x_open(int, int);
 int	 x_fd(void);
 int	 x_events(struct vt525 *);
 void	 x_draw(const struct vt525 *);

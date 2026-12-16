@@ -17,11 +17,15 @@
 /*
  * Which key of an LK411 each key of the X keyboard stands for.
  *
- * Keys are matched by position, using the names XKB gives them, so that
- * the terminal's own keyboard language setting decides what they type, as
- * it does with a real keyboard.  Keys of a PC keyboard that an LK411 lacks
- * take the place of the key in the same position.  Without XKB names the
- * unshifted symbol of each key is used instead.
+ * A key is the one its first symbol names: the key that X has been told
+ * is Control is the terminal's Ctrl, wherever it is on the keyboard, and
+ * a key that X gives to the window manager is not a key of the terminal.
+ * What the keys then type is decided by the terminal's own keyboard
+ * language setting, as with a real keyboard.
+ *
+ * Or keys are matched by position alone, using the names XKB gives them,
+ * with the keys of a PC keyboard that an LK411 lacks taking the place of
+ * the key in the same position, and any rearranging left to the terminal.
  */
 
 #include <X11/Xlib.h>
@@ -151,22 +155,70 @@ static const struct {
 	{ "KP3",  XK_KP_Next,		0x7a },
 	{ "KPEN", XK_KP_Enter,		0x79 },
 	{ "KP0",  XK_KP_Insert,		0x70 },
-	{ "KPDL", XK_KP_Delete,		0x71 }
+	{ "KPDL", XK_KP_Delete,		0x71 },
+	/* by symbol only */
+	{ "",     XK_Multi_key,		0x28 },		/* Compose */
+	{ "",     XK_ISO_Level3_Shift,	0x39 },
+	{ "",     XK_Meta_L,		0x19 },
+	{ "",     XK_Meta_R,		0x39 },
+	{ "",     XK_Linefeed,		0x0c },
+	{ "",     XK_Help,		0x0b },
+	{ "",     XK_Find,		0x6e },
+	{ "",     XK_Select,		0x65 },
+	{ "",     XK_KP_Decimal,	0x71 },
+	{ "",     XK_KP_0,		0x70 },
+	{ "",     XK_KP_1,		0x69 },
+	{ "",     XK_KP_2,		0x72 },
+	{ "",     XK_KP_3,		0x7a },
+	{ "",     XK_KP_4,		0x6b },
+	{ "",     XK_KP_5,		0x73 },
+	{ "",     XK_KP_6,		0x74 },
+	{ "",     XK_KP_7,		0x6c },
+	{ "",     XK_KP_8,		0x75 },
+	{ "",     XK_KP_9,		0x7d }
 };
 
 #define NKEYS	(sizeof(keys) / sizeof(keys[0]))
 
+static uint8_t	by_symbol(KeySym);
+
+static uint8_t
+by_symbol(KeySym sym)
+{
+	size_t i;
+
+	/* these are the window manager's, as a rule */
+	if (sym == NoSymbol || sym == XK_Super_L || sym == XK_Super_R ||
+	    sym == XK_Hyper_L || sym == XK_Hyper_R)
+		return 0;
+	/* an LK411 has no such key; see x11.c for what is done about it */
+	if (sym == XK_Escape)
+		return KEY_ESCAPE;
+	if (sym >= XK_A && sym <= XK_Z)
+		sym += XK_a - XK_A;
+	for (i = 0; i < NKEYS; i++)
+		if (keys[i].sym == sym)
+			return keys[i].code;
+	return 0;
+}
+
+/*
+ * Fill in the LK411 key for each X key code, 0 for none; by position if
+ * raw is set.
+ */
 void
-keymap_init(void *display, uint8_t map[256])
+keymap_init(void *display, uint8_t map[256], int raw)
 {
 	Display *dpy = display;
 	XkbDescPtr xkb;
 	KeySym sym;
 	char name[XkbKeyNameLength + 1];
+	uint8_t named[256];
 	size_t i;
-	int kc, min, max, found = 0;
+	int kc, min, max, group, found = 0;
 
 	memset(map, 0, 256);
+	memset(named, 0, sizeof(named));
 	XDisplayKeycodes(dpy, &min, &max);
 	if (min < 0)
 		min = 0;
@@ -183,9 +235,11 @@ keymap_init(void *display, uint8_t map[256])
 			memcpy(name, xkb->names->keys[kc].name,
 			    XkbKeyNameLength);
 			name[XkbKeyNameLength] = '\0';
+			if (name[0] == '\0')
+				continue;
 			for (i = 0; i < NKEYS; i++) {
 				if (strcmp(name, keys[i].name) == 0) {
-					map[kc] = keys[i].code;
+					named[kc] = keys[i].code;
 					found++;
 					break;
 				}
@@ -196,19 +250,27 @@ keymap_init(void *display, uint8_t map[256])
 		XkbFreeKeyboard(xkb, 0, True);
 
 	/* Enough of the alphanumeric keys named to trust the names? */
-	if (found >= 40)
+	if (raw && found >= 40) {
+		memcpy(map, named, 256);
 		return;
+	}
 
-	memset(map, 0, 256);
 	for (kc = min; kc <= max; kc++) {
 		sym = XkbKeycodeToKeysym(dpy, kc, 0, 0);
-		if (sym == NoSymbol)
+		map[kc] = by_symbol(sym);
+		if (map[kc] != 0 || raw)
 			continue;
-		for (i = 0; i < NKEYS; i++) {
-			if (keys[i].sym == sym) {
-				map[kc] = keys[i].code;
-				break;
-			}
+		/*
+		 * A key for letters of another alphabet may have Latin
+		 * ones in a second group; failing that it is the key in
+		 * its position.
+		 */
+		if (sym != NoSymbol && sym < 0xfd00) {
+			for (group = 1; group < 4 && map[kc] == 0; group++)
+				map[kc] = by_symbol(XkbKeycodeToKeysym(dpy,
+				    kc, group, 0));
+			if (map[kc] == 0 && found >= 40)
+				map[kc] = named[kc];
 		}
 	}
 }

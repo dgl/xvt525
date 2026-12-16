@@ -20,7 +20,7 @@
 .Nd DEC VT525 video terminal for X
 .Sh SYNOPSIS
 .Nm xvt525
-.Op Fl FUu
+.Op Fl FkUu
 .Op Fl n Ar nvram
 .Op Fl r Ar rom
 .Op Fl s Ar scale
@@ -43,6 +43,10 @@ The options are as follows:
 .It Fl F
 Do not take the shapes of characters from fonts; see
 .Fl u .
+.It Fl k
+Take each key to be the key of the terminal's keyboard that is in the same
+place, whatever X has been told that it is; see
+.Sx THE KEYBOARD .
 .It Fl n Ar nvram
 The file the terminal's saved settings are kept in.
 It is created if it does not exist.
@@ -147,14 +151,20 @@ Pasted text goes to the command as if typed, with control characters other
 than tab and the ends of lines removed.
 .Sh THE KEYBOARD
 The keyboard is a DEC LK411.
-Each key is the key in the same place on the X keyboard, whatever is
-printed on either, so the keyboard language chosen in Set-Up decides what
-the keys type.
+A key of the X keyboard is the key of it that the first of the symbols X
+has for the key names: the key that X has as Control is Ctrl, wherever it
+is, so keys rearranged with
+.Xr xmodmap 1
+or
+.Xr setxkbmap 1
+are rearranged for the terminal too.
+What the letter and number keys then type is decided by the keyboard
+language chosen in Set-Up.
 Keys that an LK411 does not have stand for these:
 .Pp
 .Bl -column "Insert, Home, Page Up" "Find, Insert Here, Remove" -compact
 .It Sy X keyboard Ta Sy LK411
-.It Escape Ta F11
+.It Escape Ta Ctrl and 3, which types Escape
 .It Backspace Ta Delete
 .It Caps Lock Ta Lock
 .It Print Screen Ta F13
@@ -165,9 +175,19 @@ Keys that an LK411 does not have stand for these:
 .It Delete, End, Page Down Ta Select, Prev, Next
 .It Num Lock, keypad / * \- Ta PF1, PF2, PF3, PF4
 .It keypad + Ta keypad \-
-.It left logo key Ta Compose Character
-.It right logo key, right Control Ta right Compose Character
+.It Multi_key Ta Compose Character
+.It right Control Ta right Compose Character
 .El
+.Pp
+The logo keys are left to the window manager.
+.Pp
+With
+.Fl k
+a key is instead the key in the same place on an LK411, whatever is
+printed on it or X makes of it, and rearranging is left to the terminal's
+own Set-Up.
+Escape is then F11, as it is on an LK411, and the left and right logo keys
+are the Compose Character keys.
 .Pp
 F3 enters Set-Up.
 To keep settings from one run to the next, choose
@@ -186,6 +206,7 @@ default saved settings
 .Ex -std
 .Sh SEE ALSO
 .Xr fc-match 1 ,
+.Xr xmodmap 1 ,
 .Xr xterm 1 ,
 .Xr pty 4 ,
 .Xr terminfo 5
