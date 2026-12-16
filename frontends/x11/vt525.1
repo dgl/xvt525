@@ -66,8 +66,11 @@ Pass characters between the command and the terminal unchanged.
 The terminal's character set is ISO Latin-1.
 .It Fl u
 Translate between UTF-8 and the terminal's character sets.
-Line drawing characters are shown from the DEC Special Graphics set, and
-characters the terminal lacks as the nearest it has, or as
+A character that is not in ISO Latin-1 is shown from another of the
+terminal's sets if one has it: ISO Latin-2, Greek, Cyrillic, Hebrew and
+Latin-5, DEC Special Graphics for line drawing, DEC Technical for
+mathematical symbols and DEC Supplemental.
+Characters the terminal lacks are shown as the nearest it has, or as
 .Sq \&? .
 This is the default if the locale's character encoding is UTF-8.
 .El

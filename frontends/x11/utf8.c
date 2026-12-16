@@ -15,7 +15,10 @@
  */
 
 /*
- * The terminal works in ISO Latin-1; programs today write UTF-8.
+ * The terminal works in ISO Latin-1; programs today write UTF-8.  A
+ * character Latin-1 has not got is taken from another of the terminal's
+ * character sets if one has it: Latin-2, Greek, Cyrillic, Hebrew, Turkish,
+ * line drawing and technical symbols.
  */
 
 #include <stddef.h>
@@ -24,7 +27,8 @@
 
 #include "extern.h"
 
-enum { U_DROP, U_CHAR, U_GRAPHIC, U_WIDE };
+/* What to do with a character; U_SET and up are a set to take it from. */
+enum { U_DROP, U_CHAR, U_WIDE, U_SET };
 
 struct utf8map {
 	uint32_t	first;
@@ -56,6 +60,7 @@ static size_t
 put(struct utf8 *u, uint32_t cp, uint8_t *out)
 {
 	const struct utf8map *m;
+	const char *p;
 	size_t n = 0;
 
 	if (cp < 0x100) {
@@ -74,30 +79,30 @@ put(struct utf8 *u, uint32_t cp, uint8_t *out)
 	switch (m->kind) {
 	case U_DROP:
 		return 0;
-	case U_GRAPHIC:
-		/*
-		 * Make G3 DEC Special Graphics, then take the one character
-		 * from it with a single shift.
-		 */
-		if (!u->designated) {
-			out[n++] = 0x1b;
-			out[n++] = '+';
-			out[n++] = '0';
-			u->designated = 1;
-		}
-		out[n++] = 0x1b;
-		out[n++] = 'O';
-		out[n++] = m->ch;
-		/* the first character of a run takes six bytes for three */
-		return n;
 	case U_WIDE:
 		u->designated = 0;
 		out[0] = out[1] = '?';
 		return 2;
-	default:
+	case U_CHAR:
 		u->designated = 0;
 		out[0] = m->ch;
 		return 1;
+	default:
+		/*
+		 * Make the character's set G3, unless the last character
+		 * sent left it so, then take the one character from it
+		 * with a single shift.
+		 */
+		if (u->designated != m->kind) {
+			out[n++] = 0x1b;
+			for (p = utf8sets[m->kind - U_SET]; *p != '\0'; p++)
+				out[n++] = *p;
+			u->designated = m->kind;
+		}
+		out[n++] = 0x1b;
+		out[n++] = 'O';
+		out[n++] = m->ch;
+		return n;
 	}
 }
 

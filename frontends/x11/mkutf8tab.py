@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 """Generate utf8tab.h: what to send a VT525 for each character above U+00FF.
 
-usage: mkutf8tab.py > utf8tab.h
+usage: mkutf8tab.py names.tsv > utf8tab.h
 
-The terminal has ISO Latin-1 and DEC Special Graphics.  Line drawing and a
-few symbols go to Special Graphics; the rest get the nearest Latin-1
-character of the same width, or a question mark.
+names.tsv is written by core/mkglyphs.py: the Unicode character at each
+code of each of the terminal's character sets.  A character that is in one
+of the sets that can be designated is sent from that set.  The rest get a
+character that looks alike, from DEC Special Graphics or ISO Latin-1 and of
+the same width, or a question mark.
 """
+import sys
 import unicodedata
+
+# The sets used, in order of preference, with what follows ESC to make
+# each G3.  ISO Latin-1 is not here: it is what the terminal is left in.
+SETS = (('94:0', '+0'), ('96:B', '/B'), ('96:F', '/F'), ('96:L', '/L'), ('96:H', '/H'), ('96:M', '/M'),
+        ('94:>', '+>'), ('94:%5', '+%5'))
+# The DEC Turkish, Greek, Hebrew and Cyrillic sets (%0, "?, "4, &4) have
+# nothing that these have not.
 
 # one character of DEC Special Graphics
 GRAPHICS = {
@@ -24,7 +34,7 @@ LOOKALIKE = {
     0x2022: '\xb7', 0x2219: '\xb7', 0x22c5: '\xb7', 0x2027: '\xb7', 0x2026: '.', 0x2013: '-',
     0x2014: '-', 0x2015: '-', 0x2010: '-', 0x2011: '-', 0x2212: '-', 0x2018: "'", 0x2019: "'",
     0x201a: ',', 0x201c: '"', 0x201d: '"', 0x201e: '"', 0x2039: '<', 0x203a: '>',
-    0x2190: '<', 0x2192: '>', 0x2191: '^', 0x2193: 'v', 0x21d0: '<', 0x21d2: '>', 0x21b3: '>',
+    0x21d0: '<', 0x21b3: '>',
     0x21b5: '<', 0x25b6: '>', 0x25b8: '>', 0x25ba: '>', 0x25b7: '>', 0x25b9: '>', 0x276f: '>',
     0x276e: '<', 0x25c0: '<', 0x25c2: '<', 0x25c4: '<', 0x25b2: '^', 0x25b4: '^', 0x25bc: 'v',
     0x25be: 'v', 0x23f5: '>', 0x23f4: '<', 0x23f6: '^', 0x23f7: 'v',
@@ -37,13 +47,55 @@ LOOKALIKE = {
 }
 
 
-def translate(cp):
-    """(kind, byte): kind is DROP, CHAR, GRAPHIC or WIDE."""
+# another character that one of the sets has
+ALIKE = {
+    0x23b2: 0x23a1, 0x23b3: 0x23a3,                     # summation, as brackets
+    0x27f5: 0x2190, 0x27f6: 0x2192, 0x21e6: 0x2190, 0x21e8: 0x2192, 0x21e7: 0x2191, 0x21e9: 0x2193,
+    0x2b05: 0x2190, 0x27a1: 0x2192, 0x2b06: 0x2191, 0x2b07: 0x2193, 0x279c: 0x2192, 0x2794: 0x2192,
+    0x21a6: 0x2192, 0x27f9: 0x21d2, 0x27fa: 0x21d4, 0x2194: 0x21d4, 0x27f7: 0x21d4,
+    0x25ba: 0x2192, 0x25c4: 0x2190, 0x25b6: 0x2192, 0x25c0: 0x2190,
+    0x2206: 0x0394, 0x2126: 0x03a9, 0x2211: 0x03a3, 0x220f: 0x03a0, 0x03f5: 0x03b5, 0x03d5: 0x03c6,
+    0x03d1: 0x03b8, 0x03f1: 0x03c1, 0x03d6: 0x03c0, 0x2208: 0x03b5, 0x2205: 0x00d8, 0x2300: 0x00d8,
+    0x2245: 0x2243, 0x2248: 0x2243, 0x2242: 0x2243, 0x2286: 0x2282, 0x2287: 0x2283,
+    0x22c0: 0x2227, 0x22c1: 0x2228, 0x22c2: 0x2229, 0x22c3: 0x222a, 0x2a2f: 0x00d7, 0x2715: 0x00d7,
+    0x2713: 0x221a, 0x2714: 0x221a, 0x222e: 0x222b, 0x22ef: 0x00b7, 0x2666: 0x25c6, 0x25c7: 0x25c6,
+    0x25c8: 0x25c6, 0x2b25: 0x25c6, 0x2591: 0x2592, 0x2593: 0x2592, 0x23af: 0x2500, 0x2015: 0x2500,
+    0x2014: 0x2500, 0x2212: 0x2500, 0x23d0: 0x2502, 0x2223: 0x2502, 0x2758: 0x2502,
+}
+
+def read_sets(path):
+    """{character: (index into SETS, code)} for what the sets have."""
+    index = {name: n for n, (name, _) in enumerate(SETS)}
+    exact = {}
+    for l in open(path):
+        if l.startswith('#'):
+            continue
+        name, code, font, glyph, uni, how = l.rstrip('\n').split('\t')
+        if name not in index or uni == '-':
+            continue
+        cp = int(uni, 16)
+        # a blank, or the terminal's sign for a character it has not got
+        if cp < 0x100 or (int(font), int(glyph, 16)) in ((0, 0), (1, 0x1a)):
+            continue
+        old = exact.get(cp)
+        if old is None or index[name] < old[0]:
+            exact[cp] = (index[name], int(code, 16))
+    return exact
+
+
+def translate(cp, exact):
+    """(kind, byte): kind is DROP, CHAR, WIDE or the number of a set."""
     ch = chr(cp)
     if unicodedata.category(ch) in ('Mn', 'Me', 'Cf'):
         return 'DROP', 0
+    if cp in exact:
+        return exact[cp]
+    if cp in ALIKE and ALIKE[cp] >= 0x100:
+        return exact[ALIKE[cp]]
+    if cp in ALIKE:
+        return 'CHAR', ALIKE[cp]
     if cp in GRAPHICS:
-        return 'GRAPHIC', ord(GRAPHICS[cp])
+        return 0, ord(GRAPHICS[cp])
     if cp in LOOKALIKE:
         return 'CHAR', ord(LOOKALIKE[cp])
     name = unicodedata.name(ch, '')
@@ -53,37 +105,55 @@ def translate(cp):
         words = name.replace('HORIZONTAL', 'LEFT RIGHT').replace('VERTICAL', 'UP DOWN').split()
         ends = ''.join(sorted(w[0] for w in set(words) & {'UP', 'DOWN', 'LEFT', 'RIGHT'}))
         if ends in LINES:
-            return 'GRAPHIC', ord(LINES[ends])
+            return 0, ord(LINES[ends])
     if 0x2580 <= cp <= 0x2590 or 0x2594 <= cp <= 0x259f:
         return 'CHAR', ord('#')
     if 0x2800 <= cp <= 0x28ff or 0x2720 <= cp <= 0x274b:
         return 'CHAR', ord('*')
     if unicodedata.east_asian_width(ch) in ('W', 'F'):
         return 'WIDE', 0
-    flat = unicodedata.normalize('NFKD', ch)[:1]
-    if flat != ch and ord(flat) < 0x100 and flat.isprintable():
-        return 'CHAR', ord(flat)
+    # without its accents, or in its plain form
+    flat = unicodedata.normalize('NFKD', ch)
+    base = ''.join(c for c in flat if unicodedata.category(c) not in ('Mn', 'Me'))
+    if base != ch and len(base) == 1:
+        if ord(base) in exact:
+            return exact[ord(base)]
+        if ord(base) < 0x100 and base.isprintable():
+            return 'CHAR', ord(base)
     return 'CHAR', ord('?')
 
 
 def main():
-    runs = []
+    exact = read_sets(sys.argv[1])
+    runs, count = [], {}
     for cp in range(0x100, 0x30000):
         if 0xd800 <= cp < 0xe000:
             continue
-        t = translate(cp)
+        t = translate(cp, exact)
         if t == ('CHAR', ord('?')):
             continue
+        how = 'exact' if cp in exact else t[0] if isinstance(t[0], str) else 'alike'
+        count[how] = count.get(how, 0) + 1
         if runs and runs[-1][1] == cp - 1 and runs[-1][2] == t:
             runs[-1][1] = cp
         else:
             runs.append([cp, cp, t])
     print('/* Generated by mkutf8tab.py from Unicode %s; do not edit. */' % unicodedata.unidata_version)
     print()
+    print('/* What follows ESC to make each character set G3. */')
+    print('static const char *const utf8sets[] = {')
+    for name, seq in SETS:
+        print('\t"%s",' % seq.replace('"', '\\"'))
+    print('};')
+    print()
     print('static const struct utf8map utf8tab[] = {')
     for first, last, (kind, byte) in runs:
-        print('\t{ 0x%05x, 0x%05x, U_%s, 0x%02x },' % (first, last, kind, byte))
+        print('\t{ 0x%05x, 0x%05x, %s, 0x%02x },' % (first, last,
+              'U_SET + %d' % kind if isinstance(kind, int) else 'U_' + kind, byte))
     print('};')
+    print(', '.join('%s %d' % kv for kv in sorted(count.items())), file=sys.stderr)
+    for n, (name, _) in enumerate(SETS):
+        print('%-6s %d' % (name, sum(1 for v in exact.values() if v[0] == n)), file=sys.stderr)
 
 
 if __name__ == '__main__':
