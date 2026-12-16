@@ -76,7 +76,8 @@ struct vt525_line {
 	uint8_t	row;		/* row of display memory shown here */
 	uint8_t	attr;		/* VT525_LINE_* */
 	int	y;		/* first scanline */
-	int	height;		/* scanlines */
+	int	height;		/* scanlines of it that show */
+	int	skip;		/* scanlines of it above those, not shown */
 };
 
 #define VT525_LINE_SIDES	0x08
@@ -88,6 +89,7 @@ struct vt525_screen {
 	int			nlines;
 	int			columns;	/* 80 or 132 */
 	int			cellwidth;	/* 10 or 6 pixels */
+	int			cellheight;	/* scanlines to a row */
 	struct vt525_line	lines[VT525_MAXLINES];
 };
 

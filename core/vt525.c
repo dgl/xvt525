@@ -78,6 +78,9 @@
 #define REG_PORT	0x3f
 #define REG_MOVER	0x40
 #define REG_MOVERCMD	0x49
+#define REG_SCROLL	0x4a		/* smooth scroll: scanlines so far */
+#define REG_SCROLLLAST	0x4b		/* and the lines that are moving */
+#define REG_SCROLLFIRST	0x4c
 #define REG_REND	0x4d
 #define REG_SIZE	0x4e
 #define REG_COLOR	0x4f
@@ -827,6 +830,9 @@ io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
 			vt->generation++;
 		break;
 	case REG_MODE:
+	case REG_SCROLL:
+	case REG_SCROLLFIRST:
+	case REG_SCROLLLAST:
 		if (vt->regs[reg] != v)
 			vt->generation++;
 		break;
@@ -1432,19 +1438,41 @@ void
 vt525_screen(const struct vt525 *vt, struct vt525_screen *s)
 {
 	const uint8_t *table;
-	int height, n;
+	int height, n, y = 0, first, last, offset;
 
 	table = &vt->ram[LINE_TABLE | ((vt->regs[REG_LINESEL] & 0x02) << 6)];
 	/* mode bits 0-3 = scanlines to a row - 1, bit 4 = 132 columns */
 	height = (vt->regs[REG_MODE] & 0x0f) + 1;
 	s->columns = (vt->regs[REG_MODE] & 0x10) ? 132 : 80;
 	s->cellwidth = (vt->regs[REG_MODE] & 0x10) ? 6 : 10;
-	for (n = 0; n < VT525_MAXLINES && (n + 1) * height <= VT525_HEIGHT;
-	    n++) {
+	s->cellheight = height;
+	/*
+	 * Smooth scrolling: the lines from first to last, one more than
+	 * there is room for, are shown from offset scanlines down the
+	 * first of them, in the room of one line fewer.  The firmware
+	 * moves the offset on at each frame.  3Fh for the lines is none.
+	 */
+	first = vt->regs[REG_SCROLLFIRST] & 0x3f;
+	last = vt->regs[REG_SCROLLLAST] & 0x3f;
+	offset = vt->regs[REG_SCROLL] & 0x1f;
+	if (offset > height)
+		offset = height;
+	for (n = 0; n < VT525_MAXLINES && y < VT525_HEIGHT; n++) {
 		s->lines[n].row = table[n];
 		s->lines[n].attr = table[0x40 + n];
-		s->lines[n].y = n * height;
+		s->lines[n].y = y;
 		s->lines[n].height = height;
+		s->lines[n].skip = 0;
+		if (first < last && last < VT525_MAXLINES) {
+			if (n == first) {
+				s->lines[n].skip = offset;
+				s->lines[n].height = height - offset;
+			} else if (n == last)
+				s->lines[n].height = offset;
+		}
+		if (y + s->lines[n].height > VT525_HEIGHT)
+			break;
+		y += s->lines[n].height;
 		if (s->lines[n].attr & 0x40) {
 			n++;
 			break;
@@ -1498,10 +1526,10 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 		row = &vt->cells[line->row * COLS];
 		/* XXX the colour of the frame is a guess */
 		frame = (line->attr & VT525_LINE_SIDES) ? pen[7] : 0;
-		for (r = 0; r < line->height; r++) {
-			dest = &pix[(line->y + r) * VT525_WIDTH];
+		for (r = line->skip; r < line->skip + line->height; r++) {
+			dest = &pix[(line->y + r - line->skip) * VT525_WIDTH];
 			across = ((line->attr & VT525_LINE_BELOW) &&
-			    r == line->height - 1) ||
+			    r == s.cellheight - 1) ||
 			    ((line->attr & VT525_LINE_ABOVE) && r == 0);
 			*dest++ = frame;
 			for (col = 0; col < s.columns; col++) {
@@ -1529,7 +1557,7 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 				gr = r;
 				if (cell->size & VT525_SIZE_DHEIGHT) {
 					if (cell->size & VT525_SIZE_BOTTOM)
-						gr += line->height;
+						gr += s.cellheight;
 					gr /= 2;
 				}
 				/*
@@ -1560,7 +1588,7 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 				    ((gcol & 1) * 4)) & 3) << 8);
 				/* XXX position of the underline */
 				if ((cell->rend & VT525_REND_UNDERLINE) &&
-				    r == line->height - 2)
+				    r == s.cellheight - 2)
 					bits = 0x3ff;
 				else if (cell->size & VT525_SIZE_DWIDTH)
 					bits &= (1U << s.cellwidth) - 1;

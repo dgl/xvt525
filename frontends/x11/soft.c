@@ -105,7 +105,7 @@ soft_begin(struct vt525 *vt, int wait)
 	scanned = 0;
 	vt525_screen(vt, &s);
 	w = s.cellwidth;
-	h = s.nlines > 0 ? s.lines[s.nlines / 2].height : 16;
+	h = s.cellheight;
 	if (h != height) {
 		/* shapes are for one height of cell */
 		soft_reset();
