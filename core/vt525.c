@@ -994,15 +994,25 @@ schedule(struct vt525 *vt)
  * so the firmware never has cause to send XOFF.
  */
 
+static const int uart_rates[16] = {
+	300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 76800,
+	115200, 9600, 9600, 9600, 9600, 9600
+};
+
 static uint64_t
 uart_bit(uint8_t rate)
 {
-	static const int rates[16] = {
-		300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 76800,
-		115200, 9600, 9600, 9600, 9600, 9600
-	};
+	return UNITS_PER_SEC / uart_rates[rate & 0x0f];
+}
 
-	return UNITS_PER_SEC / rates[rate & 0x0f];
+/* The speeds a port is set to send and receive at, in bits a second. */
+void
+vt525_speed(const struct vt525 *vt, int p, int *tx, int *rx)
+{
+	const struct uart *u = &vt->uart[p];
+
+	*tx = uart_rates[u->speed & 0x0f];
+	*rx = uart_rates[u->speed >> 4];
 }
 
 /* Time to send or receive one character. */

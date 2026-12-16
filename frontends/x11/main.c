@@ -359,7 +359,7 @@ main(int argc, char *argv[])
 	struct vt525 *keep;
 	pid_t pid;
 	int ch, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
-	int status;
+	int status, txspeed, rxspeed, newtx, newrx;
 
 	while ((ch = getopt(argc, argv, "Fkn:r:s:t:Uu")) != -1) {
 		switch (ch) {
@@ -435,7 +435,9 @@ main(int argc, char *argv[])
 
 	if (signal(SIGCHLD, sigchld) == SIG_ERR)
 		err(1, "signal");
-	pid = pty_spawn(&master, argc > 0 ? argv : NULL, term);
+	vt525_speed(vt, 0, &txspeed, &rxspeed);
+	pid = pty_spawn(&master, argc > 0 ? argv : NULL, term, txspeed,
+	    rxspeed);
 	vt525_serial(vt, 0, &host);
 
 	/*
@@ -450,8 +452,11 @@ main(int argc, char *argv[])
 	if ((keep = vt525_new(rom, VT525_ROM_SIZE)) == NULL)
 		err(1, NULL);
 
-	/* Everything is open; all that is left is reading and writing. */
-	if (pledge("stdio", NULL) == -1)
+	/*
+	 * Everything is open; all that is left is reading and writing, and
+	 * telling the pseudo-terminal the speed of the line.
+	 */
+	if (pledge("stdio tty", NULL) == -1)
 		err(1, "pledge");
 
 	pfd[0].fd = x_fd();
@@ -498,6 +503,15 @@ main(int argc, char *argv[])
 			x_title(*title != '\0' ? title : "VT525",
 			    *icon != '\0' ? icon : *title != '\0' ? title :
 			    "VT525");
+		}
+
+		/* Programs may ask their terminal what speed the line is. */
+		vt525_speed(vt, 0, &newtx, &newrx);
+		if (newtx != txspeed || newrx != rxspeed) {
+			txspeed = newtx;
+			rxspeed = newrx;
+			if (master != -1)
+				pty_speed(master, txspeed, rxspeed);
 		}
 
 		if (vt525_nvram_dirty(vt))

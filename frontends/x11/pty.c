@@ -31,10 +31,11 @@
 
 /*
  * Start a command, or the user's shell, on a new pseudo-terminal.  The
- * terminal's side of it comes back in *master, set not to block.
+ * terminal's side of it comes back in *master, set not to block.  in and
+ * out are the speeds the terminal sends and receives at.
  */
 pid_t
-pty_spawn(int *master, char **argv, const char *term)
+pty_spawn(int *master, char **argv, const char *term, int in, int out)
 {
 	struct winsize ws;
 	struct passwd *pw;
@@ -50,6 +51,7 @@ pty_spawn(int *master, char **argv, const char *term)
 	case -1:
 		err(1, "forkpty");
 	case 0:
+		pty_speed(STDIN_FILENO, in, out);
 		if (setenv("TERM", term, 1) == -1)
 			err(1, "setenv");
 		unsetenv("COLUMNS");
@@ -81,4 +83,35 @@ pty_spawn(int *master, char **argv, const char *term)
 	    fcntl(*master, F_SETFL, flags | O_NONBLOCK) == -1)
 		err(1, "fcntl");
 	return pid;
+}
+
+/*
+ * Tell a pseudo-terminal the speeds the terminal sends and receives at.
+ * Nothing goes at those speeds, but programs ask, to work out how long
+ * the terminal needs for what they send it.
+ */
+void
+pty_speed(int master, int in, int out)
+{
+	static const struct {
+		int	rate;
+		speed_t	speed;
+	} speeds[] = {
+		{ 300, B300 }, { 600, B600 }, { 1200, B1200 },
+		{ 2400, B2400 }, { 4800, B4800 }, { 9600, B9600 },
+		{ 19200, B19200 }, { 38400, B38400 }, { 57600, B57600 },
+		{ 76800, B57600 }, { 115200, B115200 }
+	};
+	struct termios t;
+	size_t i;
+
+	if (tcgetattr(master, &t) == -1)
+		return;
+	for (i = 0; i < sizeof(speeds) / sizeof(speeds[0]); i++) {
+		if (speeds[i].rate == in)
+			cfsetispeed(&t, speeds[i].speed);
+		if (speeds[i].rate == out)
+			cfsetospeed(&t, speeds[i].speed);
+	}
+	(void)tcsetattr(master, TCSANOW, &t);
 }

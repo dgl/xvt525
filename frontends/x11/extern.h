@@ -33,7 +33,8 @@ void	 keymap_init(void *, uint8_t [256], int);
 void	 host_paste(const unsigned char *, size_t, int);
 
 /* pty.c */
-pid_t	 pty_spawn(int *, char **, const char *);
+pid_t	 pty_spawn(int *, char **, const char *, int, int);
+void	 pty_speed(int, int, int);
 
 /* utf8.c */
 #define UTF8_CHUNK	32	/* bytes translated at a time */
