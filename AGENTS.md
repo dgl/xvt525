@@ -16,6 +16,7 @@ been measured on a real VT525.
 | `re/notes/` | Evidence for every hardware and firmware claim. Read these before guessing |
 | `re/scripts/` | Disassembler (`dis51.py ROM BANK START [COUNT]`), dumpers, the fuzzing harness |
 | `tools/ssumux.py` | Python reference for the TD/SMP host side that `mux.c` was ported from |
+| `tools/vtshow.sh` | Steps through display features a screen at a time, to compare with a real terminal; `regress/show.sh` renders the same steps to pictures |
 | `tools/vtaltkeys/` | Defines Alt+key to send ESC and the key's character (needs `xvt525 -S`) |
 | `mame/` | MAME checkout with the vt5xx driver work |
 | `roms/` | Firmware images. User-supplied, gitignored, never commit or upload them |
