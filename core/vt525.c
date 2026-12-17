@@ -1023,19 +1023,42 @@ mover_command(struct vt525 *vt, uint8_t cmd)
  * fonts are, but is in the 32K page of RAM the third register names, in
  * the 2K block the high bits of the attribute byte name, at the offset
  * that is the character number: 48 characters to a block.
+ *
+ * 9dh copies cells.  The source is a linear address as the block mover
+ * has it, 256 cells to a row; 8dh is taken to be the same counting down,
+ * as 03h is to 13h.
  */
 static void
 cell_command(struct vt525 *vt, uint8_t cmd)
 {
 	const uint8_t *m = vt->mover;
-	struct vt525_cell *cell, new;
+	struct vt525_cell *cell, *from, new;
 	unsigned int col = m[3], count = -m[6] & 0xff;
-	int half = 0, changed = 0;
+	unsigned int src, dst;
+	int half = 0, changed = 0, step;
 
-	if (cmd != 0x9c && cmd != 0x9e && cmd != 0xbc)
-		return;
 	if (count == 0)
 		count = 0x100;
+	if (cmd == 0x9d || cmd == 0x8d) {
+		src = (m[0] & 0x7f) | (m[1] << 7) | ((m[2] & 0x01) << 15);
+		dst = m[4] * COLS + col;
+		step = cmd == 0x9d ? 1 : -1;
+		for (; count != 0; count--, src += step, dst += step) {
+			from = &vt->cells[src & (ROWS * COLS - 1)];
+			cell = &vt->cells[dst & (ROWS * COLS - 1)];
+			if (memcmp(cell, from, sizeof(*cell)) != 0) {
+				vt->nblink += !!(from->rend & VT525_REND_BLINK) -
+				    !!(cell->rend & VT525_REND_BLINK);
+				*cell = *from;
+				changed = 1;
+			}
+		}
+		if (changed)
+			vt->generation++;
+		return;
+	}
+	if (cmd != 0x9c && cmd != 0x9e && cmd != 0xbc)
+		return;
 	for (; count != 0 && col < COLS; count--, col++, half ^= 1) {
 		cell = &vt->cells[m[4] * COLS + col];
 		new.ch = cmd != 0x9e ? m[0] : 0;
