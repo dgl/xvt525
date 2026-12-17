@@ -129,12 +129,16 @@ static const struct {
 	{ "PRSC", XK_Print,		0x09 },		/* F13 */
 	{ "SCLK", XK_Scroll_Lock,	0x0a },		/* F14 */
 	{ "PAUS", XK_Pause,		0x0b },		/* Help */
-	{ "INS",  XK_Insert,		0x6e },		/* Find */
-	{ "HOME", XK_Home,		0x67 },		/* Insert Here */
-	{ "PGUP", XK_Prior,		0x64 },		/* Remove */
-	{ "DELE", XK_Delete,		0x65 },		/* Select */
-	{ "END",  XK_End,		0x6f },		/* Prev */
-	{ "PGDN", XK_Next,		0x6d },		/* Next */
+	/*
+	 * The six keys above the arrows, by where they are.  By symbol
+	 * they are further on, as an LK411 has them in other places.
+	 */
+	{ "INS",  NoSymbol,		0x6e },		/* Find */
+	{ "HOME", NoSymbol,		0x67 },		/* Insert Here */
+	{ "PGUP", NoSymbol,		0x64 },		/* Remove */
+	{ "DELE", NoSymbol,		0x65 },		/* Select */
+	{ "END",  NoSymbol,		0x6f },		/* Prev */
+	{ "PGDN", NoSymbol,		0x6d },		/* Next */
 	{ "UP",   XK_Up,		0x63 },
 	{ "LEFT", XK_Left,		0x61 },
 	{ "DOWN", XK_Down,		0x60 },
@@ -156,7 +160,18 @@ static const struct {
 	{ "KPEN", XK_KP_Enter,		0x79 },
 	{ "KP0",  XK_KP_Insert,		0x70 },
 	{ "KPDL", XK_KP_Delete,		0x71 },
-	/* by symbol only */
+	/*
+	 * By symbol only.  The six editing keys are as an LK450, the
+	 * keyboard of a VT520, has them printed in blue on the fronts of
+	 * its keys: Home on Find, Ins on Insert Here, Del on Remove, End
+	 * on Select, Pg Up on Prev and Pg Dn on Next.
+	 */
+	{ "",     XK_Home,		0x6e },		/* Find */
+	{ "",     XK_Insert,		0x67 },		/* Insert Here */
+	{ "",     XK_Delete,		0x64 },		/* Remove */
+	{ "",     XK_End,		0x65 },		/* Select */
+	{ "",     XK_Prior,		0x6f },		/* Prev */
+	{ "",     XK_Next,		0x6d },		/* Next */
 	{ "",     XK_Multi_key,		0x28 },		/* Compose */
 	{ "",     XK_ISO_Level3_Shift,	0x39 },
 	{ "",     XK_Meta_L,		0x19 },
