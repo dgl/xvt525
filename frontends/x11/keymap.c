@@ -126,9 +126,13 @@ static const struct {
 	{ "FK18", XK_F18,		0x57 },
 	{ "FK19", XK_F19,		0x5f },
 	{ "FK20", XK_F20,		0x62 },
-	{ "PRSC", XK_Print,		0x09 },		/* F13 */
-	{ "SCLK", XK_Scroll_Lock,	0x0a },		/* F14 */
-	{ "PAUS", XK_Pause,		0x0b },		/* Help */
+	/*
+	 * By where they are only.  By symbol they are no key: F13 to F20
+	 * are the keys X has by those names, and these can be given one.
+	 */
+	{ "PRSC", NoSymbol,		0x09 },		/* F13 */
+	{ "SCLK", NoSymbol,		0x0a },		/* F14 */
+	{ "PAUS", NoSymbol,		0x0b },		/* Help */
 	/*
 	 * The six keys above the arrows, by where they are.  By symbol
 	 * they are further on, as an LK411 has them in other places.
