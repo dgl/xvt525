@@ -22,3 +22,4 @@ eighth bit at vt100 level	\033[2J\033[Hid\r\n\033[61"p\233[2i\233P1v6964200D\233
 eighth bit in vt52 mode	\033[?2l\233Z\205\033<\033[5n
 8-bit controls	\2335n\220$q"p\234\2336n
 key positions	\033[?81h\033[5n
+window operations	\033[48t\033[18t\033[14t\033[999;999H\033[6n
