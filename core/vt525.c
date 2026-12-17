@@ -1717,6 +1717,9 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 				}
 				if ((cell->rend & VT525_REND_BLINK) && blink)
 					fgi |= 0x10;
+				/* nothing of an invisible character shows */
+				if (cell->rend & VT525_REND_INVISIBLE)
+					fgi = bgi;
 				fg = pen[fgi];
 				bg = pen[bgi];
 

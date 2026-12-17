@@ -62,6 +62,7 @@ struct vt525_cell {
 	uint8_t	page;		/* soft font: 32K page of RAM it is in, or 0 */
 };
 
+#define VT525_REND_INVISIBLE	0x08
 #define VT525_REND_UNDERLINE	0x10
 #define VT525_REND_REVERSE	0x20
 #define VT525_REND_BLINK	0x40
