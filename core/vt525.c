@@ -100,7 +100,7 @@
 #define FW_ROWSIZE	(132 * 3)
 
 /* Gate array registers, as offsets from 7f80. */
-#define REG_LINESEL	0x31		/* bit 1 line table, bit 3 frame shown */
+#define REG_LINESEL	0x31		/* bit 1: which line table */
 #define REG_FRAME	0x39		/* colour of the frame */
 #define REG_SOUND	0x33		/* bit 7 on; bit 6 bell, not keyclick */
 #define REG_CONTEXT	0x32
@@ -970,8 +970,6 @@ io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
 		    memcmp(&vt->ram[LINE_TABLE], &vt->ram[LINE_TABLE + 0x80],
 		    0x80) != 0)
 			vt->generation++;
-		if ((vt->regs[reg] ^ v) & 0x08)
-			vt->generation++;
 		break;
 	case REG_FRAME:
 	case REG_MODE:
@@ -1663,7 +1661,7 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 	const struct vt525_line *line;
 	uint32_t pen[256], fg, bg, frame, edge, addr, *dest;
 	unsigned int bits, fgi, bgi, gcol, gr;
-	int blink, i, l, r, col, x, gx, across, framed;
+	int blink, i, l, r, col, x, gx, across;
 
 	for (i = 0; i < 256; i++) {
 		const uint8_t *e = vt->pal[i & vt->pal_mask];
@@ -1683,16 +1681,15 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 		 * The frame of a window: lines at the sides of its rows and
 		 * along the top and bottom ones.  Framed windows of Set-Up
 		 * turned off leaves the lines' attributes as they were and
-		 * clears bit 3 of 7FB1 and the colour in 7FB9.
+		 * makes the colour in 7FB9 entry 0, that of the background.
 		 */
-		framed = (vt->regs[REG_LINESEL] & 0x08) != 0;
 		edge = pen[vt->regs[REG_FRAME]];
-		frame = framed && (line->attr & VT525_LINE_SIDES) ? edge : 0;
+		frame = (line->attr & VT525_LINE_SIDES) ? edge : 0;
 		for (r = line->skip; r < line->skip + line->height; r++) {
 			dest = &pix[(line->y + r - line->skip) * VT525_WIDTH];
-			across = framed && (((line->attr & VT525_LINE_BELOW) &&
+			across = ((line->attr & VT525_LINE_BELOW) &&
 			    r == s.cellheight - 1) ||
-			    ((line->attr & VT525_LINE_ABOVE) && r == 0));
+			    ((line->attr & VT525_LINE_ABOVE) && r == 0);
 			*dest++ = frame;
 			for (col = 0; col < s.columns; col++) {
 				cell = &row[col];
@@ -1706,7 +1703,14 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 					fgi |= 0x10;
 					bgi |= 0x10;
 				}
-				if (cell->rend & VT525_REND_REVERSE) {
+				/*
+				 * Mode bit 6 is the light screen background
+				 * of Set-Up, and DECSCNM: every cell has its
+				 * colours the other way round, so one that
+				 * is written reversed is as it would be.
+				 */
+				if (!(cell->rend & VT525_REND_REVERSE) !=
+				    !(vt->regs[REG_MODE] & 0x40)) {
 					i = fgi;
 					fgi = bgi;
 					bgi = i;
