@@ -1,0 +1,78 @@
+.\" Copyright (c) 2026 David Leadbeater
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 17 2026 $
+.Dt VTALTKEYS 1
+.Os
+.Sh NAME
+.Nm vtaltkeys
+.Nd make Alt a Meta key on a VT520 or VT525
+.Sh SYNOPSIS
+.Nm vtaltkeys
+.Op Fl r
+.Sh DESCRIPTION
+.Nm
+defines the keys of the DEC VT520 or VT525 terminal it is run on so that a
+key pressed with Alt sends Escape and then the character the key types
+alone, as terminals do today and as
+.Xr ksh 1
+and editors expect of a Meta key.
+.Pp
+The terminal is asked which of its keys type characters and what each
+types, so the definitions suit the keyboard and the keyboard language in
+use.
+Delete, Tab, Return and the space bar are defined as well.
+A key that types an accent for the next character is left alone, as is
+one that already does something of the terminal's own with Alt.
+.Pp
+The definitions last until the terminal is reset or turned off.
+To keep them, choose
+.Dq Save key definitions
+from the Keyboard menu of Set-Up.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl r
+Give the keys that have such a definition their factory definitions back,
+all of them and not only that for Alt.
+.El
+.Pp
+With
+.Xr xvt525 1
+the terminal must be sent what defines keys, which it is only if
+.Nm xvt525
+is given
+.Fl S .
+Run
+.Nm
+once that way and save the definitions; the terminal recalls them each
+time it is started.
+.Sh EXIT STATUS
+.Ex -std
+It fails if the terminal does not answer, or does not take a definition.
+.Sh SEE ALSO
+.Xr xvt525 1
+.Sh CAVEATS
+The terminal lets a key that types characters have one thing to send with
+Alt, whatever else is held: Alt with Shift and A sends Escape and
+.Sq a ,
+not
+.Sq A ,
+and Alt with Control and A sends the same.
+.Pp
+The definitions take 696 of the 971 bytes that a VT525 has for all key
+definitions.
+.Pp
+While it runs, what is typed is taken for the terminal's answers and
+lost.
