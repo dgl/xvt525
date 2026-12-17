@@ -100,6 +100,7 @@ void		 vt525_run(struct vt525 *, uint64_t);
 uint64_t	 vt525_time(const struct vt525 *);
 unsigned int	 vt525_idles(const struct vt525 *);
 void		 vt525_noskip(struct vt525 *, int);
+void		 vt525_mend(struct vt525 *, int);
 void		 vt525_copy(struct vt525 *, const struct vt525 *);
 int		 vt525_online(const struct vt525 *);
 

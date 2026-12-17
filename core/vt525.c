@@ -69,7 +69,24 @@
 #define FW_PAGE		0x02		/* bits 3-5: lines to a page */
 #define FW_COLUMNS	0x8d9		/* 80 or 132 */
 #define FW_PORT		0x0b		/* low 4 bits: 1 comm1, 2 comm2, 0 none */
-#define FW_LIMITS	0x1502		/* bits 7-6 Fkey limit, 3 transmit */
+/*
+ * In the session's port data, which is the last 2K of its three.  There is
+ * another copy of this 100h further on, but that one is cleared on leaving
+ * Set-Up and only filled again on entering it.
+ */
+#define FW_LIMITS	0x1402		/* bits 7-6 Fkey limit, 5 seven bits,
+					   4-3 transmit limit */
+/*
+ * A fault in how credits are given to a session by TD/SMP (3:C951).  Where
+ * the session is one that 69h + n bit 0 is set for, the transmit rate limit
+ * is looked at with DPTR, and if there is none the number of credits is then
+ * stored through DPTR as if it still had the address of the session's count
+ * (08D3h): on the settings, at C9A9.
+ */
+#define FW_MEND_BANK	3
+#define FW_MEND_PC	0xc9aa		/* after the MOVX at C9A9 */
+#define FW_MEND_FROM	0x1402
+#define FW_MEND_TO	0x08d3
 #define FW_MAXTITLE	64
 /*
  * Page memory, where the firmware keeps what every session has on its
@@ -153,6 +170,7 @@ struct vt525 {
 	struct mcs51	 cpu;
 	const uint8_t	*rom;
 	int		 known;		/* the firmware is the one FW_* fit */
+	int		 mend;		/* put right what it does wrong */
 	unsigned int	 bells;
 	int		 nblink;	/* cells that blink */
 	uint64_t	 softpages;	/* pages soft fonts were shown from */
@@ -473,6 +491,18 @@ wait_loop(struct vt525 *vt, uint64_t end)
 	vt->since = 0;
 	vt->busy = 0;
 	c->noticed = 0;
+}
+
+/*
+ * Have the firmware's known fault put right, or not.  The one there is so
+ * far: with several sessions on a port and no transmit rate limit, a
+ * session's word size and rate limits are written over with a number of
+ * credits (see FW_MEND_PC).
+ */
+void
+vt525_mend(struct vt525 *vt, int on)
+{
+	vt->mend = on && vt->known;
 }
 
 /* Run every instruction, as when they are being compared with others. */
@@ -811,8 +841,13 @@ xwrite(void *arg, uint16_t addr, uint8_t v)
 			    (addr & 0x7fff), v);
 	} else if (addr >= 0x7f80)
 		io_write(vt, addr & 0x7f, v);
-	else
+	else {
+		if (vt->mend && addr == FW_MEND_FROM &&
+		    vt->cpu.pc == FW_MEND_PC &&
+		    ((vt->p1 >> 4) & 7) == FW_MEND_BANK)
+			addr = FW_MEND_TO;
 		ram_write(vt, low_address(vt, addr), v);
+	}
 }
 
 /* P1.0 = gate array ready, P1.1 = EEPROM SCL, P1.2 = EEPROM SDA. */

@@ -712,6 +712,7 @@ main(int argc, char *argv[])
 	if ((vt = vt525_new(rom, sizeof(rom))) == NULL)
 		err(1, NULL);
 	terminal = vt;
+	vt525_mend(vt, !authentic);
 	nvfd = open_nvram(nvram, vt525_nvram(vt));
 
 	x_open(scale, rawkeys, authentic);

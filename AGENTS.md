@@ -70,6 +70,9 @@ cd regress && make check ROM=../roms/vt525/23-011ed-00.e23
 - The terminal only joins when two or more sessions share Comm1. Otherwise it prints the
   probe as text (`!@AD`), so the frontend reads the port assignment first and only then probes.
 - Never poll a session's pty for reading while it has no credits: that was a 100% CPU loop.
+- The firmware itself writes a credit count over a session's word size and rate limits when
+  the transmit rate limit is None (3:C9A9). The core puts the store right (`vt525_mend()`),
+  except with `-A`. Settings that change by themselves are not always the emulator's doing.
 
 **Keyboard.** Keys map by X keysym by default (so xmodmap and swapped Ctrl/Caps work, and the
 logo keys stay with the window manager); `-k` maps by position. Esc is sent as Ctrl+3,

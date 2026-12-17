@@ -186,6 +186,16 @@ best, whatever the speed of the line, so with
 the pseudo-terminals are told a speed of no more than 19200, for programs
 that pad what they send by the speed.
 .Pp
+The firmware has a fault that shows with several sessions on a port and
+the transmit rate limit set to None, as
+.Nm
+has it to begin with: a number it keeps for the protocol is at times
+written over the session's word size and rate limits, and at 7 bits the
+protocol no longer works.
+That one store is put where it was meant to go, unless
+.Fl A
+is given.
+.Pp
 The sessions share the terminal's one soft font, so the 96 cells' worth
 of characters that can be taken from fonts at a time are counted over the
 pages of all of them.
