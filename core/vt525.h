@@ -130,5 +130,7 @@ void		 vt525_trace(struct vt525 *,
 		    void (*)(void *, int, const struct mcs51 *), void *);
 uint8_t		 vt525_peek(const struct vt525 *, uint32_t);
 uint8_t		 vt525_iram(const struct vt525 *, uint8_t);
+uint8_t		 vt525_reg(const struct vt525 *, uint8_t);
+uint8_t		 vt525_palette(const struct vt525 *, uint8_t, int);
 
 #endif /* VT525_H */

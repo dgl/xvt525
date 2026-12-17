@@ -26,7 +26,8 @@
  * an instruction trace, from time -s on and of at most -T instructions;
  * -a adds each cell's glyph, attribute, rendition and colours to the -c
  * file;
- * -m writes the terminal's RAM at the end, followed by the CPU's.
+ * -m writes the terminal's RAM at the end, followed by the CPU's, the gate
+ * array's registers (80h) and the palette (300h).
  */
 
 #include <err.h>
@@ -358,6 +359,10 @@ main(int argc, char *argv[])
 			fputc(vt525_peek(vt, a), f);
 		for (a = 0; a < 0x100; a++)
 			fputc(vt525_iram(vt, a), f);
+		for (a = 0; a < 0x80; a++)
+			fputc(vt525_reg(vt, a), f);
+		for (a = 0; a < 0x300; a++)
+			fputc(vt525_palette(vt, a / 3, a % 3), f);
 		if (fclose(f) == EOF)
 			err(1, "%s", memory);
 	}

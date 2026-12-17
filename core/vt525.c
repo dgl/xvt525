@@ -100,7 +100,8 @@
 #define FW_ROWSIZE	(132 * 3)
 
 /* Gate array registers, as offsets from 7f80. */
-#define REG_LINESEL	0x31
+#define REG_LINESEL	0x31		/* bit 1 line table, bit 3 frame shown */
+#define REG_FRAME	0x39		/* colour of the frame */
 #define REG_SOUND	0x33		/* bit 7 on; bit 6 bell, not keyclick */
 #define REG_CONTEXT	0x32
 #define REG_PAGE	0x36
@@ -763,6 +764,20 @@ vt525_iram(const struct vt525 *vt, uint8_t addr)
 	return vt->cpu.iram[addr];
 }
 
+/* What was last written to a register of the gate array, 7F80h + n. */
+uint8_t
+vt525_reg(const struct vt525 *vt, uint8_t n)
+{
+	return vt->regs[n & 0x7f];
+}
+
+/* A component, 0 to 2, of an entry of the palette. */
+uint8_t
+vt525_palette(const struct vt525 *vt, uint8_t entry, int component)
+{
+	return vt->pal[entry][component % 3];
+}
+
 static void
 trace(void *arg, const struct mcs51 *c)
 {
@@ -955,7 +970,10 @@ io_write(struct vt525 *vt, uint8_t reg, uint8_t v)
 		    memcmp(&vt->ram[LINE_TABLE], &vt->ram[LINE_TABLE + 0x80],
 		    0x80) != 0)
 			vt->generation++;
+		if ((vt->regs[reg] ^ v) & 0x08)
+			vt->generation++;
 		break;
+	case REG_FRAME:
 	case REG_MODE:
 	case REG_SCROLL:
 	case REG_SCROLLFIRST:
@@ -1643,9 +1661,9 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 	struct vt525_screen s;
 	const struct vt525_cell *cell, *row;
 	const struct vt525_line *line;
-	uint32_t pen[256], fg, bg, frame, addr, *dest;
+	uint32_t pen[256], fg, bg, frame, edge, addr, *dest;
 	unsigned int bits, fgi, bgi, gcol, gr;
-	int blink, i, l, r, col, x, gx, across;
+	int blink, i, l, r, col, x, gx, across, framed;
 
 	for (i = 0; i < 256; i++) {
 		const uint8_t *e = vt->pal[i & vt->pal_mask];
@@ -1661,13 +1679,20 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 	for (l = 0; l < s.nlines; l++) {
 		line = &s.lines[l];
 		row = &vt->cells[line->row * COLS];
-		/* XXX the colour of the frame is a guess */
-		frame = (line->attr & VT525_LINE_SIDES) ? pen[7] : 0;
+		/*
+		 * The frame of a window: lines at the sides of its rows and
+		 * along the top and bottom ones.  Framed windows of Set-Up
+		 * turned off leaves the lines' attributes as they were and
+		 * clears bit 3 of 7FB1 and the colour in 7FB9.
+		 */
+		framed = (vt->regs[REG_LINESEL] & 0x08) != 0;
+		edge = pen[vt->regs[REG_FRAME]];
+		frame = framed && (line->attr & VT525_LINE_SIDES) ? edge : 0;
 		for (r = line->skip; r < line->skip + line->height; r++) {
 			dest = &pix[(line->y + r - line->skip) * VT525_WIDTH];
-			across = ((line->attr & VT525_LINE_BELOW) &&
+			across = framed && (((line->attr & VT525_LINE_BELOW) &&
 			    r == s.cellheight - 1) ||
-			    ((line->attr & VT525_LINE_ABOVE) && r == 0);
+			    ((line->attr & VT525_LINE_ABOVE) && r == 0));
 			*dest++ = frame;
 			for (col = 0; col < s.columns; col++) {
 				cell = &row[col];
@@ -1731,7 +1756,7 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 					bits &= (1U << s.cellwidth) - 1;
 				if (across) {
 					bits = 0x3ff;
-					fg = pen[7];
+					fg = edge;
 				}
 				for (x = 0; x < s.cellwidth; x++) {
 					gx = x;
