@@ -71,6 +71,7 @@ struct session {
 	uint8_t		out[8192 + 65536];
 	size_t		outlen;
 	int		rows, columns;	/* as its pseudo-terminal has them */
+	int		width, height;	/* of a character, likewise */
 };
 
 static uint8_t	rom[VT525_ROM_SIZE];
@@ -634,6 +635,7 @@ main(int argc, char *argv[])
 	pid_t pid;
 	int ch, i, noshapes = 0, nvfd, rawkeys = 0, scale = 1, uflag = -1;
 	int timeout, pending, stuck = 0, held, outs, status, rows, columns;
+	int width, height;
 	int txspeed = 0, rxspeed = 0, newtx, newrx;
 
 	while ((ch = getopt(argc, argv, "AFkm:n:r:Ss:t:Uu")) != -1) {
@@ -739,6 +741,8 @@ main(int argc, char *argv[])
 	for (i = 0; i < nsessions; i++) {
 		sessions[i].rows = 24;		/* as pty_spawn() has it */
 		sessions[i].columns = 80;
+		sessions[i].width = 10;
+		sessions[i].height = 16;
 	}
 	for (; i < MUX_MAX; i++)
 		sessions[i].master = -1;
@@ -853,11 +857,15 @@ main(int argc, char *argv[])
 			s = &sessions[i];
 			if (s->master == -1 ||
 			    vt525_size(vt, i + 1, &rows, &columns) == -1 ||
-			    (rows == s->rows && columns == s->columns))
+			    vt525_cellsize(vt, i + 1, &width, &height) == -1 ||
+			    (rows == s->rows && columns == s->columns &&
+			    width == s->width && height == s->height))
 				continue;
 			s->rows = rows;
 			s->columns = columns;
-			pty_size(s->master, rows, columns);
+			s->width = width;
+			s->height = height;
+			pty_size(s->master, rows, columns, width, height);
 		}
 
 		/* Programs may ask their terminal what speed the line is. */

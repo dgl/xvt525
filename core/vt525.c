@@ -624,6 +624,27 @@ vt525_size(const struct vt525 *vt, int n, int *rows, int *columns)
 }
 
 /*
+ * The size in pixels of a character of a session, by its columns and the
+ * lines its screen shows: -1 if it is not known.
+ */
+int
+vt525_cellsize(const struct vt525 *vt, int n, int *width, int *height)
+{
+	/* scanlines to a row for 24, 36 and 48 lines; 3 was not seen */
+	static const int scanlines[4] = { 16, 10, 8, 16 };
+	const uint8_t *s;
+
+	if (!vt->known || n < 1 || n > 4)
+		return -1;
+	s = &vt->ram[FW_SESSION(n)];
+	if (s[FW_COLUMNS] != 80 && s[FW_COLUMNS] != 132)
+		return -1;
+	*width = s[FW_COLUMNS] == 132 ? 6 : 10;
+	*height = scanlines[s[FW_PAGE] & 3];
+	return 0;
+}
+
+/*
  * The serial port a session is on, of Set-Up's Port select: 1 or 2, 0 if
  * the session has none, -1 if it is not known.
  */

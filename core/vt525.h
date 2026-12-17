@@ -114,6 +114,7 @@ size_t		 vt525_title(const struct vt525 *, int, char *, size_t);
 int		 vt525_fkey_limit(const struct vt525 *, int);
 int		 vt525_port(const struct vt525 *, int);
 int		 vt525_size(const struct vt525 *, int, int *, int *);
+int		 vt525_cellsize(const struct vt525 *, int, int *, int *);
 int		 vt525_soft_used(const struct vt525 *, uint8_t [96]);
 void		 vt525_speed(const struct vt525 *, int, int *, int *);
 

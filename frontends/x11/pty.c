@@ -48,6 +48,8 @@ pty_spawn(int *master, char **argv, const char *term, int session, int in,
 	memset(&ws, 0, sizeof(ws));
 	ws.ws_row = 24;
 	ws.ws_col = 80;
+	ws.ws_xpixel = 80 * 10;		/* see pty_size() */
+	ws.ws_ypixel = 24 * 16;
 
 	switch (pid = forkpty(master, NULL, NULL, &ws)) {
 	case -1:
@@ -124,16 +126,21 @@ pty_speed(int master, int in, int out)
 }
 
 /*
- * Tell a pseudo-terminal the size of the terminal's page.  The program
- * on it is sent SIGWINCH if that is not the size it had.
+ * Tell a pseudo-terminal the size of the terminal's page, and of a
+ * character in the terminal's own pixels.  The program on it is sent
+ * SIGWINCH if that is not the size it had.  With no size in pixels some
+ * programs ask the terminal for one as xterm would be asked (tmux, with
+ * CSI 14 t), which a VT525 takes as setting 24 lines to a page.
  */
 void
-pty_size(int master, int rows, int columns)
+pty_size(int master, int rows, int columns, int width, int height)
 {
 	struct winsize ws;
 
 	memset(&ws, 0, sizeof(ws));
 	ws.ws_row = rows;
 	ws.ws_col = columns;
+	ws.ws_xpixel = columns * width;
+	ws.ws_ypixel = rows * height;
 	(void)ioctl(master, TIOCSWINSZ, &ws);
 }
