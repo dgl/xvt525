@@ -25,6 +25,22 @@
 struct vt525;
 struct vt525_cell;
 
+/* filter.c */
+#define FILTER_MAX	64	/* most that one character can let through */
+
+struct filter {
+	int		state;
+	int		drop;		/* in a control string left out */
+	uint8_t		first;		/* least final of what is ignored */
+	uint8_t		held[FILTER_MAX];
+	size_t		len;
+	size_t		intro;		/* how much of it is the introducer */
+};
+
+size_t	 filter_byte(struct filter *, uint8_t, uint8_t *);
+size_t	 filter_bytes(struct filter *, const uint8_t *, size_t, uint8_t *);
+int	 filter_other(struct filter *);
+
 /* keymap.c */
 #define KEY_ESCAPE	0xff	/* not a key of the terminal's: Escape */
 void	 keymap_init(void *, uint8_t [256], int);
@@ -62,6 +78,7 @@ struct utf8 {
 	int		esc;		/* the last character was ESC */
 	int		string;		/* in a control string */
 	int		soft;		/* use the soft font */
+	struct filter	*filter;	/* what is sent goes through, or NULL */
 	uint32_t	held;		/* a character waiting for a place */
 	const uint8_t	*base;
 	struct {
@@ -72,6 +89,9 @@ struct utf8 {
 
 #define SOFT_MAX	270	/* most bytes to show one character */
 #define UTF8_EXPAND	(SOFT_MAX / 3)	/* most one byte of input can become */
+#if FILTER_MAX > UTF8_EXPAND
+#error "FILTER_MAX is more than UTF8_EXPAND"
+#endif
 
 size_t	 utf8_to_terminal(struct utf8 *, const uint8_t *, size_t, uint8_t *,
 	    size_t *);

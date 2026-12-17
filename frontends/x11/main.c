@@ -50,8 +50,9 @@
 #define SETTLE		1500000		/* us from port running to listening */
 #define NVRAMDELAY	1000		/* ms from a change to writing it out */
 
-#define PENDSIZE	(UTF8_CHUNK * UTF8_EXPAND > 1024 ?		\
-			    UTF8_CHUNK * UTF8_EXPAND : 1024)
+#define RAWSIZE		1024
+#define PENDSIZE	(UTF8_CHUNK * UTF8_EXPAND > RAWSIZE + FILTER_MAX ? \
+			    UTF8_CHUNK * UTF8_EXPAND : RAWSIZE + FILTER_MAX)
 #define MUXSHARE	128		/* characters a session sends in turn */
 
 /* One of the terminal's sessions, and the program that is on it. */
@@ -59,8 +60,9 @@ struct session {
 	int		master;		/* its pseudo-terminal, -1 once gone */
 	pid_t		pid;
 	struct utf8	utf8;
+	struct filter	filter;
 	/* from the program: as it came, and as the terminal is to have it */
-	uint8_t		raw[1024];
+	uint8_t		raw[RAWSIZE];
 	size_t		rawlen, rawpos;
 	uint8_t		pend[PENDSIZE];
 	size_t		pendlen, pendpos;
@@ -84,6 +86,7 @@ static int		fastpos;
 
 static int		translate;
 static int		authentic;
+static int		secure = 1;	/* leave out what is not safe to send */
 static int		fast;		/* nothing waits for the line */
 static int		looking;	/* running the terminal on, to see */
 static struct vt525	*terminal;
@@ -146,7 +149,7 @@ sharing(const struct vt525 *vt)
 static __dead void
 usage(void)
 {
-	fprintf(stderr, "usage: %s [-AFkUu] [-m sessions] [-n nvram] "
+	fprintf(stderr, "usage: %s [-AFkSUu] [-m sessions] [-n nvram] "
 	    "[-r rom] [-s scale] [-t term]\n\t[command [argument ...]]\n",
 	    getprogname());
 	exit(1);
@@ -441,8 +444,13 @@ fill_plain(struct session *s)
 	} else if (s->rawpos == s->rawlen && !take(s))
 		return;
 	if (!translate) {
-		linelen = s->rawlen;
-		memcpy(line, s->raw, linelen);
+		if (secure)
+			linelen = filter_bytes(&s->filter, s->raw, s->rawlen,
+			    line);
+		else {
+			linelen = s->rawlen;
+			memcpy(line, s->raw, linelen);
+		}
 		s->rawpos = s->rawlen;
 		return;
 	}
@@ -482,6 +490,9 @@ fill_mux(void)
 			if (translate)
 				s->pendlen = utf8_to_terminal(&s->utf8,
 				    s->raw, s->rawlen, s->pend, &used);
+			else if (secure)
+				s->pendlen = filter_bytes(&s->filter, s->raw,
+				    s->rawlen, s->pend);
 			else {
 				s->pendlen = s->rawlen;
 				memcpy(s->pend, s->raw, s->rawlen);
@@ -563,7 +574,7 @@ main(int argc, char *argv[])
 	int timeout, pending, stuck = 0, held, outs, status, rows, columns;
 	int txspeed = 0, rxspeed = 0, newtx, newrx;
 
-	while ((ch = getopt(argc, argv, "AFkm:n:r:s:t:Uu")) != -1) {
+	while ((ch = getopt(argc, argv, "AFkm:n:r:Ss:t:Uu")) != -1) {
 		switch (ch) {
 		case 'A':
 			authentic = 1;
@@ -585,6 +596,9 @@ main(int argc, char *argv[])
 			break;
 		case 'r':
 			rompath = optarg;
+			break;
+		case 'S':
+			secure = 0;
 			break;
 		case 's':
 			scale = strtonum(optarg, 1, 8, &errstr);
@@ -612,6 +626,11 @@ main(int argc, char *argv[])
 		uflag = strcmp(nl_langinfo(CODESET), "UTF-8") == 0;
 	}
 	translate = uflag;
+	if (authentic)
+		secure = 0;
+	if (secure)
+		for (i = 0; i < MUX_MAX; i++)
+			sessions[i].utf8.filter = &sessions[i].filter;
 	/*
 	 * The terminal has one soft font, and only the screen that is
 	 * showing says what of it is in use: it is not shared out among

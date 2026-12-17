@@ -2,7 +2,7 @@
 
 PROG=	xvt525
 CORE=	../../core
-OBJS=	main.o x11.o pty.o keymap.o utf8.o soft.o font.o mux.o mcs51.o lk411.o vt525.o compat.o
+OBJS=	main.o x11.o pty.o filter.o keymap.o utf8.o soft.o font.o mux.o mcs51.o lk411.o vt525.o compat.o
 
 CFLAGS?=	-O2 -g
 CFLAGS+=	-std=c99 -D_GNU_SOURCE -include compat/compat.h

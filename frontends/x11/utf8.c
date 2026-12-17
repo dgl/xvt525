@@ -172,9 +172,9 @@ size_t
 utf8_to_terminal(struct utf8 *u, const uint8_t *in, size_t len, uint8_t *out,
     size_t *used)
 {
-	size_t i, n = 0;
+	size_t i, j, k, n = 0;
 	uint32_t cp;
-	uint8_t b;
+	uint8_t b, pass[FILTER_MAX];
 	int wait;
 
 	u->nfast = 0;
@@ -218,6 +218,17 @@ utf8_to_terminal(struct utf8 *u, const uint8_t *in, size_t len, uint8_t *out,
 		} else
 			cp = 0xfffd;
 
+		if (u->filter != NULL) {
+			/* control functions are made of these alone */
+			if (cp < 0x100) {
+				k = filter_byte(u->filter, cp, pass);
+				for (j = 0; j < k; j++)
+					n += put(u, pass[j], out + n, &wait);
+				continue;
+			}
+			if (filter_other(u->filter))
+				continue;
+		}
 		n += put(u, cp, out + n, &wait);
 		if (wait) {
 			u->held = cp;

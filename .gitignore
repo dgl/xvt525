@@ -15,3 +15,8 @@ frontends/x11/*.d
 regress/vtrun
 regress/check.out
 regress/check.cells
+regress/vtfilter
+regress/filter.out
+tools/vtaltkeys/vtaltkeys
+tools/vtaltkeys/obj/
+tools/vtaltkeys/*.d

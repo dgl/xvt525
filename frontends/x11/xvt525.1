@@ -12,7 +12,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 16 2026 $
+.Dd $Mdocdate: December 17 2026 $
 .Dt XVT525 1
 .Os
 .Sh NAME
@@ -20,7 +20,7 @@
 .Nd DEC VT525 video terminal for X
 .Sh SYNOPSIS
 .Nm xvt525
-.Op Fl AFkUu
+.Op Fl AFkSUu
 .Op Fl m Ar sessions
 .Op Fl n Ar nvram
 .Op Fl r Ar rom
@@ -45,8 +45,10 @@ The options are as follows:
 Be the terminal and nothing more.
 With no saved settings it starts with those of the factory, as slow as
 they are; what programs write is always kept to the speed of the line; the
-terminal is not told to wrap lines; and the mouse does nothing, so that
-there is no copying or pasting.
+terminal is not told to wrap lines; the mouse does nothing, so that
+there is no copying or pasting; and nothing is kept from the terminal, as
+with
+.Fl S .
 .It Fl F
 Do not take the shapes of characters from fonts; see
 .Fl u .
@@ -68,6 +70,10 @@ The firmware: an image of the terminal's 512 kilobyte ROM, DEC part number
 23-011ED-00.
 The default is
 .Pa ~/.vt525/vt525.rom .
+.It Fl S
+Send the terminal everything the command writes.
+Without this option some of it is left out; see
+.Sx SECURITY .
 .It Fl s Ar scale
 Make the window, to begin with,
 .Ar scale
@@ -277,6 +283,63 @@ choose
 from the Session menu the first time;
 .Dq Save settings
 alone is not enough then.
+.Pp
+Alt is the terminal's Alt Function key, which does not make a key send
+Escape and its character as programs have come to expect.
+.Xr vtaltkeys 1
+defines the keys so that it does.
+.Sh SECURITY
+A VT525 was made to be connected to one computer that its user trusted,
+and does things at that computer's word that it should not do at the word
+of whatever a program happens to write to it, such as a file from
+elsewhere shown with
+.Xr cat 1 .
+Unless
+.Fl S
+or
+.Fl A
+is given, these are left out of what the terminal is sent:
+.Bl -bullet
+.It
+What makes it send text of the sender's choosing, which would then be
+read as if it had been typed: defining the answerback message (DECLANS)
+and asking for it (ENQ), and having the screen sent to the host (MC).
+.It
+What says what keys do: defining keys (DECUDK, DECPFK, DECPAK, DECCKD),
+locking or resetting their definitions (DECPKA), and changing or turning
+off the local functions of keys, Set-Up among them (DECLFKC, DECELF).
+.It
+Defining macros (DECDMAC), since a macro may hold any of these.
+.It
+What its firmware takes without checking and can be made to write over
+its own memory with: restoring the terminal's state and its colour table
+(DECRSTS, DECCTR).
+.It
+What leaves it unable to be typed at or written to: locking the keyboard
+(KAM), settings of the line and which port a session is on (DECSCP,
+DECSCS, DECSPP, DECSFC, DECSTRL, DECMCM), sharing out memory to sessions
+(DECSPMA), self-tests (DECTST), printing (MC) and sending scan codes or
+positions for keys (DECPCTERM, DECKPM).
+.It
+Becoming another make of terminal (DECTME), whose control functions are
+not known to
+.Nm ;
+and the banner message (DECLBAN).
+.It
+Any control sequence or device control string that is not formed as the
+standard has them, or is longer than 64 characters before its string.
+.El
+.Pp
+Everything else is sent, reports included: a program may still ask the
+terminal about itself and what is on its screen.
+An 8-bit control is sent as ESC and a letter, which means the same,
+because at VT100 level and in VT52 mode the terminal drops the eighth bit
+and would take it for a different control.
+A reset (RIS) is sent, and with it go key definitions that have not been
+saved.
+All of the above can still be done in Set-Up.
+Only the terminal's VT modes are provided for: if another emulation is
+chosen in Set-Up, what that emulation takes is not looked at.
 .Sh ENVIRONMENT
 .Bl -tag -width VT525_SESSION
 .It Ev TERM
@@ -298,6 +361,7 @@ default saved settings
 .Ex -std
 .Sh SEE ALSO
 .Xr fc-match 1 ,
+.Xr vtaltkeys 1 ,
 .Xr xmodmap 1 ,
 .Xr xterm 1 ,
 .Xr pty 4 ,

@@ -1,0 +1,24 @@
+# name<TAB>what is sent, as printf(1) takes it
+plain	\033[2J\033[1;31mred\033[m\033[5n\033[?25h\033[4;20r\033[6n
+title and report	\033]21;a title\033\\\033[?7h\033[4h\033[4l\033P$q"p\033\\\033[c
+charsets	\033(0lqk\033(B\033 F\033#6\0337\0338\033[?6n
+answerback	\033P1v6964200D\033\\\005
+answerback 8-bit	\2201v6964200D\234\005
+send screen	\033[2J\033[Hid\r\n\033[2i
+send screen odd	\033[2J\033[Hid\r\n\033[?2i\033[2;i\033[\0302\033[2\177i\033[2\351
+udk	\033P1;1;1|17/69640D\033\\
+pfk return	\033P"x43/1/100/69640D\033\\
+pak a	\033P"y31/72\033\\
+macro	\033P1;0;1!z1B5031763639363430441B5C05\033\\\033[1*z
+restore state	\033P1$pAAAA\033\\\033P2$p1;2;0;0;0\033\\\033[5n
+other terminal	\033[5 ~\033[5n
+pcterm	\033[?1r\033[5n
+keyboard lock	\033[2h\033[5n
+keyboard lock among	\033[4;2;20h\033[5n
+unfinished then text	\033P1v69\033[5nabc\033[5n
+string ends	\033P1v69\030\033[5n\033P1v69\033\\\033[5n
+too long	\033[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;5n\033[5n
+eighth bit at vt100 level	\033[2J\033[Hid\r\n\033[61"p\233[2i\233P1v6964200D\233\\\205
+eighth bit in vt52 mode	\033[?2l\233Z\205\033<\033[5n
+8-bit controls	\2335n\220$q"p\234\2336n
+key positions	\033[?81h\033[5n
