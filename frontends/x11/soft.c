@@ -16,9 +16,10 @@
 
 /*
  * Characters the terminal has not got, shown by loading their shapes into
- * its soft font (DECDLD).  It has one, of 96 characters, so a shape is
- * loaded when its character is first met and its place given to another
- * when it is no longer on the screen.
+ * its soft font (DECDLD).  It has one, of 96 characters, for all of its
+ * sessions, so a shape is loaded when its character is first met and its
+ * place given to another when it is no longer on the screen or on a page
+ * of any session.
  */
 
 #include <stddef.h>
@@ -37,7 +38,8 @@
 struct slot {
 	uint32_t	cp;		/* 0 if free */
 	uint8_t		second;		/* right half of a wide character */
-	uint8_t		loaded;		/* the terminal has its shape */
+	uint8_t		loaded;		/* a bit for each session that has
+					   given the terminal its shape */
 	unsigned int	seq;		/* when last sent */
 };
 
@@ -49,6 +51,9 @@ static unsigned int	seq;		/* counts what has been translated */
 static unsigned int	settled;	/* the terminal has got as far as this */
 static unsigned int	handed;		/* its idle count when last given all */
 static int		nowait;
+static int		session;	/* the one being translated for */
+static int		given = 1;	/* it has all that was translated */
+static unsigned int	resets;
 static int		width, height;	/* of a cell being drawn */
 static int		cellwidth;	/* of a cell of the screen */
 static int		scanned;
@@ -87,21 +92,22 @@ cell_slot(const struct vt525_cell *cell, int w)
 }
 
 /*
- * Called before a run of characters is translated for the terminal, which
- * has been given all of those before.  With wait set, soft_put() may say
- * to come back later.
+ * Called before a run of characters is translated for a session of the
+ * terminal, from 0.  With wait set, soft_put() may say to come back later.
  */
 void
-soft_begin(struct vt525 *vt, int wait)
+soft_begin(struct vt525 *vt, int n, int wait)
 {
 	struct vt525_screen s;
 	int w, h;
 
 	term = vt;
+	session = n;
 	nowait = !wait;
 	if (soft_ready())
 		settled = seq;
 	seq++;
+	given = 0;
 	scanned = 0;
 	vt525_screen(vt, &s);
 	w = s.cellwidth;
@@ -126,24 +132,43 @@ soft_reset(void)
 
 	for (i = 0; i < NSLOTS; i++)
 		slots[i].loaded = 0;
+	resets++;
 }
 
-/* Called when the terminal has been given the last of a run. */
+/*
+ * How many times that has happened.  A session that had the soft font as
+ * G3 before may not have now.
+ */
+unsigned int
+soft_resets(void)
+{
+	return resets;
+}
+
+/*
+ * Called when the terminal has been given the last of a run, and of any
+ * other that was begun since.
+ */
 void
 soft_end(void)
 {
 	if (term != NULL)
 		handed = vt525_idles(term);
+	given = 1;
 }
 
 /* Whether the terminal has acted on all it has been given. */
 int
 soft_ready(void)
 {
-	return term == NULL || vt525_idles(term) != handed;
+	return term == NULL || (given && vt525_idles(term) != handed);
 }
 
-/* Note which places are in use on the screen. */
+/*
+ * Note which places are in use: on the screen, and on the pages of each
+ * session, which has more lines than the screen shows and need not be the
+ * session that is showing.
+ */
 static void
 scan(void)
 {
@@ -151,7 +176,8 @@ scan(void)
 	struct vt525_cell cell;
 	int l, c, n;
 
-	memset(onscreen, 0, sizeof(onscreen));
+	if (vt525_soft_used(term, onscreen) == -1)
+		memset(onscreen, 0, sizeof(onscreen));
 	vt525_screen(term, &s);
 	for (l = 0; l < s.nlines; l++)
 		for (c = 0; c < s.columns; c++) {
@@ -231,7 +257,12 @@ soft_put(uint32_t cp, int cells, int *designated, uint8_t *out,
 				n++;
 				break;
 			}
-	if (n < cells || !slots[got[0]].loaded) {
+	/*
+	 * The font is one for all sessions, but a session can only make it
+	 * G3 and is only shown a character of it when the shape was loaded
+	 * in that session: so each loads what it uses.
+	 */
+	if (n < cells || !(slots[got[0]].loaded & (1 << session))) {
 		reload = n == cells;
 		for (i = 0; i < NMISSING; i++)
 			if (missing[i] == cp)
@@ -260,9 +291,11 @@ soft_put(uint32_t cp, int cells, int *designated, uint8_t *out,
 			return 0;
 		}
 		for (i = 0; i < cells; i++) {
+			if (!reload)
+				slots[got[i]].loaded = 0;
 			slots[got[i]].cp = cp;
 			slots[got[i]].second = i;
-			slots[got[i]].loaded = 1;
+			slots[got[i]].loaded |= 1 << session;
 		}
 		for (f = 0; f < 2; f++) {
 			width = f == 0 ? 10 : 6;

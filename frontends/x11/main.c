@@ -66,6 +66,7 @@ struct session {
 	size_t		rawlen, rawpos;
 	uint8_t		pend[PENDSIZE];
 	size_t		pendlen, pendpos;
+	int64_t		stall;		/* since when, waiting; -1 if not */
 	/* from the terminal, and what is pasted, to the program */
 	uint8_t		out[8192 + 65536];
 	size_t		outlen;
@@ -109,6 +110,8 @@ static int	take(struct session *);
 static void	fill(void);
 static void	fill_plain(struct session *);
 static void	fill_mux(void);
+static int	drained(void);
+static void	translate_mux(struct session *);
 static void	drain(struct session *);
 static int	running(void);
 static int64_t	now_ms(void);
@@ -276,7 +279,7 @@ rx(void *arg)
 		}
 		break;
 	}
-	if (++linepos == linelen && linefast != NULL)
+	if (++linepos == linelen && (linefast != NULL || drained()))
 		soft_end();
 	return b;
 }
@@ -455,7 +458,7 @@ fill_plain(struct session *s)
 		return;
 	}
 	s->utf8.nfast = 0;
-	soft_begin(terminal, stalled == -1);
+	soft_begin(terminal, 0, stalled == -1);
 	linelen = utf8_to_terminal(&s->utf8, s->raw + s->rawpos,
 	    s->rawlen - s->rawpos, line, &used);
 	s->rawpos += used;
@@ -470,35 +473,94 @@ fill_plain(struct session *s)
 		linefast = &s->utf8;
 }
 
+/*
+ * Whether sessions sharing the line have nothing translated that is yet
+ * to be put on it.
+ */
+static int
+drained(void)
+{
+	int i;
+
+	if (nsessions == 1 || !translate)
+		return 0;
+	for (i = 0; i < nsessions; i++)
+		if (sessions[i].pendpos != sessions[i].pendlen)
+			return 0;
+	return 1;
+}
+
+/* More of what a session's program has written, as the terminal takes it. */
+static void
+translate_mux(struct session *s)
+{
+	size_t used;
+	int i;
+
+	s->pendpos = 0;
+	if (!translate) {
+		if (secure)
+			s->pendlen = filter_bytes(&s->filter, s->raw,
+			    s->rawlen, s->pend);
+		else {
+			s->pendlen = s->rawlen;
+			memcpy(s->pend, s->raw, s->rawlen);
+		}
+		s->rawpos = s->rawlen;
+		return;
+	}
+	soft_begin(terminal, s - sessions, s->stall == -1);
+	s->pendlen = utf8_to_terminal(&s->utf8, s->raw + s->rawpos,
+	    s->rawlen - s->rawpos, s->pend, &used);
+	s->rawpos += used;
+	/* as in fill_plain(): a place may come free in the soft font */
+	s->stall = s->utf8.held != 0 ? now_ms() : -1;
+	if (s->stall != -1)
+		stalled = s->stall;
+	/* the terminal draws its screen again for each shape: not waited for */
+	for (i = 0; i < s->utf8.nfast; i++)
+		if (hurry < MAXHURRY)
+			hurry += HURRY;
+	if (drained())
+		soft_end();
+}
+
 /* A share of what the next session has, that the terminal has room for. */
 static void
 fill_mux(void)
 {
 	struct session *s;
-	size_t n, used;
+	size_t n;
+	int64_t now = now_ms();
 	int i, credits;
+
+	/*
+	 * A session waits for the terminal to catch up with all it has been
+	 * sent, and nothing new is begun for any meanwhile; but not for
+	 * long, as a session may be kept from sending what it has.
+	 */
+	stalled = -1;
+	for (i = 0; i < nsessions; i++)
+		if (sessions[i].stall != -1 &&
+		    now - sessions[i].stall < MAXSTALL)
+			stalled = sessions[i].stall;
 
 	for (i = 0; i < nsessions; i++) {
 		turn = (turn + 1) % nsessions;
 		s = &sessions[turn];
-		if ((credits = mux_credits(turn)) <= 0)
-			continue;
+		credits = mux_credits(turn);
 		if (s->pendpos == s->pendlen) {
-			if (!take(s))
+			if (s->stall != -1) {
+				/* give up on it after a while */
+				if (!soft_ready() && now - s->stall < MAXSTALL)
+					continue;
+			} else if (credits <= 0 || stalled != -1 ||
+			    (s->rawpos == s->rawlen && !take(s)))
 				continue;
-			s->pendpos = 0;
-			if (translate)
-				s->pendlen = utf8_to_terminal(&s->utf8,
-				    s->raw, s->rawlen, s->pend, &used);
-			else if (secure)
-				s->pendlen = filter_bytes(&s->filter, s->raw,
-				    s->rawlen, s->pend);
-			else {
-				s->pendlen = s->rawlen;
-				memcpy(s->pend, s->raw, s->rawlen);
-			}
-			s->rawpos = s->rawlen;
+			translate_mux(s);
 		}
+		if (credits <= 0)
+			continue;
 		n = s->pendlen - s->pendpos;
 		if (n > (size_t)credits)
 			n = credits;
@@ -631,15 +693,14 @@ main(int argc, char *argv[])
 	if (secure)
 		for (i = 0; i < MUX_MAX; i++)
 			sessions[i].utf8.filter = &sessions[i].filter;
-	/*
-	 * The terminal has one soft font, and only the screen that is
-	 * showing says what of it is in use: it is not shared out among
-	 * sessions.
-	 */
-	if (translate && !noshapes && nsessions == 1) {
+	for (i = 0; i < MUX_MAX; i++)
+		sessions[i].stall = -1;
+	/* The terminal has one soft font, which its sessions share. */
+	if (translate && !noshapes) {
 		/* before there is anything open for it to inherit */
 		font_start();
-		sessions[0].utf8.soft = 1;
+		for (i = 0; i < nsessions; i++)
+			sessions[i].utf8.soft = 1;
 	}
 
 	if (rompath == NULL)

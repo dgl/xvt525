@@ -186,9 +186,9 @@ best, whatever the speed of the line, so with
 the pseudo-terminals are told a speed of no more than 19200, for programs
 that pad what they send by the speed.
 .Pp
-Characters are not taken from fonts when
-.Fl m
-is given, as the terminal's one soft font cannot be shared out.
+The sessions share the terminal's one soft font, so the 96 cells' worth
+of characters that can be taken from fonts at a time are counted over the
+pages of all of them.
 .Sh COLOUR
 The
 .Xr terminfo 5

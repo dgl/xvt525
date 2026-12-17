@@ -71,6 +71,16 @@
 #define FW_PORT		0x0b		/* low 4 bits: 1 comm1, 2 comm2, 0 none */
 #define FW_LIMITS	0x1502		/* bits 7-6 Fkey limit, 3 transmit */
 #define FW_MAXTITLE	64
+/*
+ * Page memory, where the firmware keeps what every session has on its
+ * pages whether or not it is on the screen: 32K pages of rows, a row being
+ * 132 cells of colours, attribute and character.
+ */
+#define FW_PAGEMEM	0x50000
+#define FW_PAGEMEMS	4
+#define FW_PAGEROWS	82
+#define FW_ROW0		2
+#define FW_ROWSIZE	(132 * 3)
 
 /* Gate array registers, as offsets from 7f80. */
 #define REG_LINESEL	0x31
@@ -592,6 +602,35 @@ vt525_port(const struct vt525 *vt, int n)
 	if (!vt->known || n < 1 || n > 4)
 		return -1;
 	return vt->ram[FW_SESSION(n) + FW_PORT] & 0x0f;
+}
+
+/*
+ * Which characters of the soft font are on a page of any session: used[n]
+ * is set for the one whose code is 20h + n.  Rows that belong to no page
+ * are looked at too, so more may be said to be than are.  Returns -1 if
+ * it is not known.
+ */
+int
+vt525_soft_used(const struct vt525 *vt, uint8_t used[96])
+{
+	const uint8_t *row, *cell;
+	int p, r, c;
+
+	if (!vt->known)
+		return -1;
+	memset(used, 0, 96);
+	for (p = 0; p < FW_PAGEMEMS; p++) {
+		row = &vt->ram[FW_PAGEMEM + p * 0x8000 + FW_ROW0];
+		for (r = 0; r < FW_PAGEROWS; r++, row += FW_ROWSIZE)
+			for (c = 0; c < 132; c++) {
+				cell = row + c * 3;
+				/* font 3, and a code of a set of 96 */
+				if ((cell[1] & 0x03) == 0x03 &&
+				    cell[2] >= 0x20 && cell[2] < 0x80)
+					used[cell[2] - 0x20] = 1;
+			}
+	}
+	return 0;
 }
 
 /*

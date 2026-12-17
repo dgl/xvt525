@@ -78,6 +78,7 @@ struct utf8 {
 	int		esc;		/* the last character was ESC */
 	int		string;		/* in a control string */
 	int		soft;		/* use the soft font */
+	unsigned int	resets;		/* of it, when it was made G3 */
 	struct filter	*filter;	/* what is sent goes through, or NULL */
 	uint32_t	held;		/* a character waiting for a place */
 	const uint8_t	*base;
@@ -103,9 +104,10 @@ void	 font_start(void);
 int	 font_render(uint32_t, int, int, int, uint16_t *);
 
 /* soft.c */
-void	 soft_begin(struct vt525 *, int);
+void	 soft_begin(struct vt525 *, int, int);
 void	 soft_end(void);
 void	 soft_reset(void);
+unsigned int soft_resets(void);
 int	 soft_ready(void);
 size_t	 soft_put(uint32_t, int, int *, uint8_t *, size_t *, int *);
 uint32_t soft_unicode(const struct vt525_cell *, int, int *);

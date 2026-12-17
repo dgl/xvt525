@@ -111,13 +111,14 @@ put(struct utf8 *u, uint32_t cp, uint8_t *out, int *wait)
 
 	/* What the terminal has not got may be had from a font. */
 	if (u->soft && (m == NULL || (m->kind & U_APPROX) || kind == U_WIDE)) {
-		is = u->designated == U_SOFT;
+		is = u->designated == U_SOFT && u->resets == soft_resets();
 		n = soft_put(cp, kind == U_WIDE ? 2 : 1, &is, out, &loaded,
 		    wait);
 		if (n == 0 && *wait)
 			return 0;
 		if (n > 0) {
 			u->designated = U_SOFT;
+			u->resets = soft_resets();
 			if (loaded > 0 && u->nfast < UTF8_NFAST) {
 				u->fast[u->nfast].start = out - u->base;
 				u->fast[u->nfast++].len = loaded;
