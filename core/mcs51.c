@@ -21,6 +21,12 @@
  * machine cycle of an instruction is seen one instruction later, and RETI
  * or a write to IE or IP holds off every source for one instruction.  The
  * serial port is not implemented beyond its registers.
+ *
+ * MAME's 8051 core (src/devices/cpu/mcs51, BSD-3-Clause, by Steve Ellenoff,
+ * Manuel Abadia and Couriersud) was read as a reference for how the timers
+ * and interrupts behave, and this was checked against it by running ROMs
+ * of random instructions through both.  The table of machine cycles has
+ * the same values as MAME's.
  */
 
 #include <stdint.h>
