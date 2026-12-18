@@ -68,9 +68,9 @@ the frame isn't shown.
 ## Help?
 
 If anyone has a more recent ROM than V2.1 I would be very interested. There is
-a workaround in e511355a5b80426017696dfda28196739dccbe33 for a bug with TD/SMP
-credits, I'd be interested to know if DEC/Boundless actually fixed that
-historically.
+a workaround in [e511355a5](https://github.com/dgl/xvt525/commit/e511355a5) for
+a bug with TD/SMP credits, I'd be interested to know if DEC/Boundless actually
+fixed that historically.
 
 ## Credits and authorship
 
