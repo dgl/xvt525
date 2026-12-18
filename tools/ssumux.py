@@ -9,7 +9,8 @@ assigned to the same comm port (Set-Up, Communication, Port select); F4 then cyc
 
 Protocol as described in https://github.com/mmastrac/blaze/blob/main/architecture/SSU.md (taken
 from a VT420), with the differences seen on VT520/VT525 firmware V2.1 noted in
-re/notes/tdsmp.md. Commands are DC4 opcode parameters FS; parameters are value + 40h.
+https://github.com/dgl/vt525-research/blob/main/re/notes/tdsmp.md. Commands are DC4 opcode
+parameters FS; parameters are value + 40h.
 
   ssumux.py --plain --listen 2323 ...               one session, no multiplexing (faster)
 

@@ -20,9 +20,10 @@
  * on a file from somewhere else, say.  It can be told to say what keys
  * send, and to send back at once text that it was given, either of which
  * lets what is written to it type commands; its firmware can be made to
- * write over its own memory (re/notes/firmware-audit.md); and it can be
- * left unable to hear or to be typed at.  The control functions that do
- * those things are left out of what the terminal is sent.
+ * write over its own memory; and it can be left unable to hear or to be
+ * typed at.  The control functions that do those things are left out of
+ * what the terminal is sent.  What was tried on the firmware is in
+ * https://github.com/dgl/vt525-research/blob/main/re/notes/firmware-audit.md
  *
  * A control function is held back until all of it has come and is then
  * sent or not, so the terminal sees nothing of one that is left out, and

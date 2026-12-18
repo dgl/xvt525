@@ -1,10 +1,30 @@
 # Notes for agents working on this repository
 
-A DEC VT525 terminal emulated at ROM level: the terminal's own firmware runs on a model of
-its hardware. There is a MAME driver (where the hardware was first worked out), a standalone
-C core, and `xvt525`, an X11 frontend that connects the terminal's Comm1 to a pseudo-terminal.
-The owner has a physical VT520 (firmware V2.1) used as a black-box reference; nothing has
-been measured on a real VT525.
+`xvt525` is a DEC VT525 terminal emulated at ROM level: the terminal's own firmware runs on a
+model of its hardware (a standalone C core), in an X11 window that connects the terminal's
+Comm1 to a pseudo-terminal. The owner has a physical VT520 (firmware V2.1) used as a black-box
+reference; nothing has been measured on a real VT525.
+
+## This repository and the research
+
+The hardware and firmware were worked out in another repository,
+https://github.com/dgl/vt525-research. It holds the notes (`re/notes/`), the scripts that
+produced them (`re/scripts/`: disassembler, dumpers, fuzzing harness) and a MAME driver patch.
+This code began there and was split out with its history; the copy of it there is to be
+removed.
+
+- The notes are the evidence for every hardware and firmware claim this code rests on. Read
+  them before guessing:
+  [hardware](https://github.com/dgl/vt525-research/blob/main/re/notes/hardware.md),
+  [gate array registers and display](https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md),
+  [character sets](https://github.com/dgl/vt525-research/blob/main/re/notes/charsets.md),
+  [sessions and TD/SMP](https://github.com/dgl/vt525-research/blob/main/re/notes/tdsmp.md),
+  [firmware audit](https://github.com/dgl/vt525-research/blob/main/re/notes/firmware-audit.md).
+- When a change here rests on something new about the hardware or firmware, or shows a note
+  to be wrong, update the note in the research repository as well. A change that is only
+  about the frontend needs none.
+- Claims in the notes are marked *seen*, *inferred* or *guess*, with the address or the
+  experiment. When a later test contradicts a note, correct the note.
 
 ## Layout
 
@@ -13,13 +33,10 @@ been measured on a real VT525.
 | `core/` | Standalone core: `mcs51.c` (8032), `vt525.c` (gate array, UARTs, EEPROM, video), `lk411.c` (keyboard) |
 | `frontends/x11/` | `xvt525`: X11 window, pty, UTF-8 translation, soft-font Unicode, TD/SMP sessions (`mux.c`) |
 | `regress/` | `vtrun` (headless runner), `vtfilter`, and `make check` (boot and filter checks against expected output) |
-| `re/notes/` | Evidence for every hardware and firmware claim. Read these before guessing |
-| `re/scripts/` | Disassembler (`dis51.py ROM BANK START [COUNT]`), dumpers, the fuzzing harness |
 | `tools/ssumux.py` | Python reference for the TD/SMP host side that `mux.c` was ported from |
 | `tools/vtshow.sh` | Steps through display features a screen at a time, to compare with a real terminal; `regress/show.sh` renders the same steps to pictures |
 | `tools/vtaltkeys/` | Defines Alt+key to send ESC and the key's character (needs `xvt525 -S`) |
-| `mame/` | MAME checkout with the vt5xx driver work |
-| `roms/` | Firmware images. User-supplied, gitignored, never commit or upload them |
+| `roms/` | Firmware images, if kept here. User-supplied, gitignored, never commit or upload them |
 | `.scratch/` | Gitignored scratch space. Use it; `/` is nearly full |
 
 ## Building and checking
@@ -35,7 +52,8 @@ cd regress && make check ROM=../roms/vt525/23-011ed-00.e23
   Anything new that opens files or sockets must happen before the pledge.
 - Lint the manual with `mandoc -Tlint xvt525.1` on OpenBSD (only the RCS id style note
   is expected).
-- The man page and `re/notes/` are part of the change. Update them with the code.
+- The man page is part of the change. Update it with the code, and the notes in the research
+  repository where they are touched (see above).
 
 ## Testing recipes that worked
 
@@ -67,7 +85,7 @@ cd regress && make check ROM=../roms/vt525/23-011ed-00.e23
 - The pty's window size follows the session's page (columns, and lines per *page*, not
   lines per screen). Page lengths the firmware takes: 24, 25, 36, 42, 48, 72.
 
-**Sessions (TD/SMP).** See `re/notes/tdsmp.md`.
+**Sessions (TD/SMP).** See [tdsmp.md](https://github.com/dgl/vt525-research/blob/main/re/notes/tdsmp.md).
 - The terminal only joins when two or more sessions share Comm1. Otherwise it prints the
   probe as text (`!@AD`), so the frontend reads the port assignment first and only then probes.
 - Never poll a session's pty for reading while it has no credits: that was a 100% CPU loop.
@@ -81,11 +99,12 @@ because an LK411 has F11 there.
 
 **Display.**
 - Smooth scroll is three gate array registers (first line, last line, scanline offset);
-  see `re/notes/asic-registers.md`. The MAME driver does not model it yet.
+  see [asic-registers.md](https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md).
 - Soft fonts: one 96-character set, loaded in both the 80- and 132-column forms, and the
   firmware repaints the whole screen after every load. Unicode the terminal lacks is drawn
   through it (`soft.c`). Sessions share it, but each must load a shape itself to use it, and
-  which slots are in use is read from page memory, not only the screen (`charsets.md`).
+  which slots are in use is read from page memory, not only the screen
+  ([charsets.md](https://github.com/dgl/vt525-research/blob/main/re/notes/charsets.md)).
 - A blank EEPROM boots without the window frame and status line; a fully saved one shows
   them. `nvdefault.h` is an image the firmware wrote itself, generated by `mknvram.py`
   driving Set-Up with key presses.
@@ -97,7 +116,8 @@ it was found, usually by changing a setting and comparing memory dumps.
 
 ## Security notes
 
-- `re/notes/firmware-audit.md` records a memory-safety review of the V2.1 firmware by
+- [firmware-audit.md](https://github.com/dgl/vt525-research/blob/main/re/notes/firmware-audit.md)
+  records a memory-safety review of the V2.1 firmware by
   fuzzing in emulation: what was found, what was checked and found bounded, and what was
   not covered. Treat it as the starting point; do not repeat that work from scratch.
 - The terminal has features that send host-chosen text back to the host, or let the host say
@@ -121,17 +141,11 @@ it was found, usually by changing a setting and comparing memory dumps.
 
 - Commit only when asked, in small commits that each build. Nothing is pushed without a
   request.
-- MAME's contribution policy requires AI use to be disclosed with model and version, and the
-  PR description and review replies must be written by the human contributor. Draft code and
-  notes; do not draft those.
-- Mark claims in the notes as *seen*, *inferred* or *guess*, with the address or the
-  experiment. When a later test contradicts a note, correct the note.
 - Say what was and was not tested. Several bugs here survived because a check was run on one
   machine or one mode and reported as general.
 
 ## Open items
 
-- MAME driver: smooth scroll, bell.
 - `-m`: three and four sessions, and a terminal leaving the protocol mid-run, are untested.
 - Fast output follows session 1's rate limit only.
 - The filter knows only the VT modes; RIS, local echo and reports are sent on (see the manual).

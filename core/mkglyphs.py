@@ -3,7 +3,9 @@
 
 usage: mkglyphs.py charsets.tsv [names.tsv] > glyphs.h
 
-charsets.tsv is what re/scripts/charsets.py got from the terminal: the font
+charsets.tsv is what charsets.py got from the terminal
+(https://github.com/dgl/vt525-research/blob/main/re/scripts/charsets.py;
+its output is kept there as re/notes/charsets.tsv): the font
 and glyph it uses for each character of each of its character sets.  Where
 it is known what a set has at a code, that names the glyph.  Glyphs no set
 leads to (menu symbols and the like) are named by hand from their shapes.

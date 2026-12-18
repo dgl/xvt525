@@ -1,12 +1,7 @@
-roms/*
-!roms/README.md
-mame/
-re/ghidra/
+roms/
 *.o
 build/
-mame-build.log
 __pycache__/
-mame-build*.log
 run/
 .scratch/
 frontends/x11/xvt525

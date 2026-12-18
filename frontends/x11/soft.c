@@ -70,7 +70,8 @@ static size_t	load(int, int, int, const uint16_t *, uint8_t *);
 /*
  * The place in the soft font of a character on the screen, or -1.  The
  * firmware numbers them in blocks of 48, and within a block differently
- * for 132 columns (see re/notes/asic-registers.md).
+ * for 132 columns; see
+ * https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md
  */
 static int
 cell_slot(const struct vt525_cell *cell, int w)

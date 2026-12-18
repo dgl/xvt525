@@ -25,8 +25,8 @@
  * session only as many characters as the other has granted it credits
  * for.  Outside commands, characters belong to the session last selected
  * by the side sending them, and a DC4, XON or XOFF among them is sent as
- * DC4 and a letter.  See re/notes/tdsmp.md for what this firmware was
- * seen to do.
+ * DC4 and a letter.  What this firmware was seen to do is in
+ * https://github.com/dgl/vt525-research/blob/main/re/notes/tdsmp.md
  */
 
 #include <stdint.h>
