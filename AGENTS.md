@@ -15,8 +15,10 @@ removed.
 
 - The notes are the evidence for every hardware and firmware claim this code rests on. Read
   them before guessing:
-  [hardware](https://github.com/dgl/vt525-research/blob/main/re/notes/hardware.md),
-  [gate array registers and display](https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md),
+  [the board](https://github.com/dgl/vt525-research/blob/main/re/notes/hardware.md),
+  [the gate array: memory, registers, display, ports](https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md),
+  [what the firmware does and where it keeps things](https://github.com/dgl/vt525-research/blob/main/re/notes/firmware.md),
+  [the emulators and what they assume](https://github.com/dgl/vt525-research/blob/main/re/notes/emulators.md),
   [character sets](https://github.com/dgl/vt525-research/blob/main/re/notes/charsets.md),
   [sessions and TD/SMP](https://github.com/dgl/vt525-research/blob/main/re/notes/tdsmp.md),
   [firmware audit](https://github.com/dgl/vt525-research/blob/main/re/notes/firmware-audit.md).
@@ -98,6 +100,8 @@ logo keys stay with the window manager); `-k` maps by position. Esc is sent as C
 because an LK411 has F11 there.
 
 **Display.**
+- `DISPLAY.md` says how the picture is made and how far each part of it is known to be
+  right. Keep it in step with `vt525_screen()` and `vt525_render()`.
 - Smooth scroll is three gate array registers (first line, last line, scanline offset);
   see [asic-registers.md](https://github.com/dgl/vt525-research/blob/main/re/notes/asic-registers.md).
 - Soft fonts: one 96-character set, loaded in both the 80- and 132-column forms, and the
@@ -111,7 +115,8 @@ because an LK411 has F11 there.
 
 **Reading firmware state.** Several frontend features read the terminal's RAM directly
 (title, port assignment, rate limits, page size). These offsets are for firmware V2.1 only
-and are guarded by a ROM CRC check (`vt->known`). Each one is recorded in the notes with how
+and are guarded by a ROM CRC check (`vt->known`). Each one is recorded in
+[firmware.md](https://github.com/dgl/vt525-research/blob/main/re/notes/firmware.md) with how
 it was found, usually by changing a setting and comparing memory dumps.
 
 ## Security notes
