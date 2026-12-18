@@ -1799,9 +1799,14 @@ vt525_render(const struct vt525 *vt, uint32_t *pix)
 				bits = vt->ram[addr + gcol] |
 				    (((vt->ram[addr + 0x50 + gcol / 2] >>
 				    ((gcol & 1) * 4)) & 3) << 8);
-				/* XXX position of the underline */
+				/*
+				 * The underline is a scanline of the shape,
+				 * so a double height character has it once,
+				 * two scanlines thick, in its bottom half.
+				 * XXX which scanline it is in rows of 10 and 8
+				 */
 				if ((cell->rend & VT525_REND_UNDERLINE) &&
-				    r == s.cellheight - 2)
+				    gr == (unsigned int)s.cellheight - 2)
 					bits = 0x3ff;
 				else if (cell->size & VT525_SIZE_DWIDTH)
 					bits &= (1U << s.cellwidth) - 1;
