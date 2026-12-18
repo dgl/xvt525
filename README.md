@@ -44,9 +44,20 @@ key to send something else.
 
 This tool is aiming to let you use a historically accurate terminal, with some
 niceties added for modern usage. The historical security needs were likely
-different. By default some of these sequences are filtered. You can provide the
-`-S` option to turn this off, which is needed to use
+different. Therefore by default some of these sequences are filtered. You can
+provide the `-S` option to turn this off, which is needed to use
 [vtaltkeys](tools/vtaltkeys).
+
+Otherwise this code takes reasonable modern precautions and will use `pledge`
+on OpenBSD.
+
+## Installing
+
+``
+cd frontends/x11
+make
+doas make install
+```
 
 ## Running
 
