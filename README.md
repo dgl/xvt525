@@ -1,6 +1,6 @@
 # xvt525: A real terminal emulator
 
-<img src=".img/setup.png"><img src=".img/tig.png">
+<img src=".img/demo.png"><img src=".img/setup.png"><img src=".img/tig.png">
 
 This is a real emulator of a VT525. That is, it emulates the CPU and other
 components, using the real ROM from the actual device.
