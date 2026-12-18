@@ -65,6 +65,13 @@ printf '\e]21;%s\e\\' "Title here"
 This is shown in the framed mode and extracted to set the X11 title, even if
 the frame isn't shown.
 
+## Help?
+
+If anyone has a more recent ROM than V2.1 I would be very interested. There is
+a workaround in e511355a5b80426017696dfda28196739dccbe33 for a bug with TD/SMP
+credits, I'd be interested to know if DEC/Boundless actually fixed that
+historically.
+
 ## Credits and authorship
 
 This readme was entirely handwritten. I do not believe in subjecting people to
