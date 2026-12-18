@@ -53,7 +53,7 @@ on OpenBSD.
 
 ## Installing
 
-``
+```
 cd frontends/x11
 make
 doas make install
@@ -75,6 +75,18 @@ printf '\e]21;%s\e\\' "Title here"
 
 This is shown in the framed mode and extracted to set the X11 title, even if
 the frame isn't shown.
+
+### Clock
+
+The status bar supports a clock. You can set it with DECLTOD, for example:
+
+```
+if [[ $TERM = vt52? ]]; then
+  printf '\e[%s,p' $(date '+%H;%M')
+fi
+```
+
+(Exercise for the reader to send that at the right time.)
 
 ## Help?
 
