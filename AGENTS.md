@@ -44,9 +44,16 @@ removed.
 ## Building and checking
 
 ```
-cd frontends/x11 && make            # GNUmakefile on Linux, Makefile (bsd.prog.mk) on OpenBSD
+cd frontends/x11 && make            # GNUmakefile on Linux and macOS, Makefile (bsd.prog.mk) on OpenBSD
 cd regress && make check ROM=../roms/vt525/23-011ed-00.e23
 ```
+
+- Linux finds X, fontconfig and FreeType with pkg-config. macOS takes them from XQuartz in
+  `/opt/X11` (`make X11BASE=...` for another place) and needs no pkg-config.
+- `compat/` holds what other systems lack of OpenBSD. On macOS that includes `poll()`, done
+  with `select()`: the system's own does not work on devices, which a pseudo-terminal is.
+  `CFLAGS='-O2 -DCOMPAT_POLL -DCOMPAT_REALLOCARRAY' make` builds those parts on Linux, which
+  is how to test them without a Mac. The owner has built and run the macOS build on one.
 
 - Build with no warnings. The code is plain C in OpenBSD KNF, X11 only, minimal
   dependencies (fontconfig and FreeType only in the pledged font helper).
