@@ -44,8 +44,9 @@ key to send something else.
 
 This tool is aiming to let you use a historically accurate terminal, with some
 niceties added for modern usage. The historical security needs were likely
-different. By default some of these sequences were filtered. You can provide
-the `-S` option to turn this off, which is needed to use vtaltkeys.
+different. By default some of these sequences are filtered. You can provide the
+`-S` option to turn this off, which is needed to use
+[vtaltkeys](tools/vtaltkeys).
 
 ## Running
 
