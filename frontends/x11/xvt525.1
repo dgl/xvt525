@@ -349,15 +349,6 @@ Any control sequence or device control string that is not formed as the
 standard has them, or is longer than 64 characters before its string.
 .El
 .Pp
-Also left out, for another reason, is setting fewer than 24 lines to a
-page (DECSLPP), which the terminal takes as 24.
-To
-.Xr xterm 1
-those are window operations, and programs that ask the size of the window
-with them, as
-.Xr tmux 1
-does, would undo a longer page.
-.Pp
 Everything else is sent, reports included: a program may still ask the
 terminal about itself and what is on its screen.
 An 8-bit control is sent as ESC and a letter, which means the same,

@@ -100,7 +100,6 @@ static size_t	introduce(struct filter *, uint8_t, uint8_t *);
 static int	listed(const struct function *, size_t, int, uint8_t);
 static int	body(const struct filter *, int *, int *, int *, int *);
 static int	modes_ok(const struct filter *, int, int);
-static int	first(const struct filter *);
 static int	csi_ok(const struct filter *, uint8_t);
 static int	dcs_ok(const struct filter *, uint8_t);
 
@@ -236,31 +235,7 @@ csi_ok(const struct filter *f, uint8_t final)
 		return 0;
 	if (final == 'h' || final == 'l')
 		return !colon && modes_ok(f, marks, dec);
-	/*
-	 * Not DECSLPP with fewer than 24 lines, which the terminal takes
-	 * as 24: to xterm those are window operations, and programs that
-	 * take any terminal for one (tmux) ask the size of the window with
-	 * them, which would undo a longer page.
-	 */
-	if (final == 't' && marks == 0 && first(f) < 24)
-		return 0;
 	return 1;
-}
-
-/* The first parameter being held: 0 if it is left out. */
-static int
-first(const struct filter *f)
-{
-	size_t i;
-	int value = 0;
-
-	for (i = f->intro; i < f->len && f->held[i] >= '0' &&
-	    f->held[i] <= '9'; i++) {
-		value = value * 10 + (f->held[i] - '0');
-		if (value > MAXVALUE)
-			value = MAXVALUE;
-	}
-	return value;
 }
 
 static int
